@@ -1,0 +1,16 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.himanshumakhija.balavie",
+      "sha256_cert_fingerprints": [
+        "7C:51:21:3B:9A:E8:DB:C9:D8:2F:BC:8A:E6:B2:42:1D:1E:A6:CB:8A:AB:53:D6:4A:44:87:B4:6A:89:E2:29:CB",
+        "B2:16:5A:58:3F:2F:47:CE:7B:4B:54:3B:AF:DB:66:39:A9:1E:B1:FE:7A:3E:D4:9A:58:C1:52:45:0C:2F:E7:1D",
+        "7C:41:22:FD:40:44:8F:56:8C:80:33:27:E9:38:A8:58:79:7B:81:71:8D:73:6D:FD:A7:3B:BB:A4:90:58:35:23"
+      ]
+    }
+  }
+]

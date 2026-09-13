@@ -1,6 +1,7 @@
 import React from "react";
 import { Trash2, Edit, MessageSquare, Heart, Share2 } from "lucide-react";
 import { MealLog } from "../types";
+import { isLegacyTriviaNote, generateCoachNote } from "../lib/scoring";
 
 interface MealCardProps {
   key?: string;
@@ -22,6 +23,8 @@ export default function MealCard({
   cheersCount,
   isDark,
 }: MealCardProps) {
+  const [imgError, setImgError] = React.useState(false);
+
   // Select emoji based on food keywords
   const getMealEmoji = (name: string): string => {
     const norm = (name || "").toLowerCase();
@@ -126,21 +129,26 @@ export default function MealCard({
       </div>
 
       {/* Photo Banner */}
-      <div className="h-32 w-full relative overflow-hidden border-y border-[#2C2A27]/5 dark:border-[#2C2A27]/25">
-        {(log.image || log.photoUrl) ? (
-          <img src={log.image || log.photoUrl} alt={log.name} className="w-full h-full object-cover" />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-r from-[#1CA35A]/5 via-[#FF7A1A]/5 to-[#1CA35A]/5 flex items-center justify-center">
-            <span
-              className={`text-[9.5px] font-mono font-semibold tracking-wider uppercase ${
-                isDark ? "text-[#7A766E]" : "text-[#8B978D]"
-              }`}
-            >
-              📷 MEAL LOGGED WITH BALAVIE
-            </span>
-          </div>
-        )}
-      </div>
+      {(log.image || log.photoUrl) && !imgError ? (
+        <div className="h-44 w-full relative overflow-hidden border-y border-[#2C2A27]/5 dark:border-[#2C2A27]/25 bg-black/5 dark:bg-white/5">
+          <img
+            src={log.image || log.photoUrl}
+            alt={log.name}
+            className="w-full h-full object-cover transition-opacity duration-200"
+            onError={() => setImgError(true)}
+          />
+        </div>
+      ) : (
+        <div className="h-24 w-full relative overflow-hidden border-y border-[#2C2A27]/5 dark:border-[#2C2A27]/25 bg-gradient-to-r from-[#1CA35A]/5 via-[#FF7A1A]/5 to-[#1CA35A]/5 flex items-center justify-center p-3 text-center">
+          <span
+            className={`text-[9.5px] font-mono font-semibold tracking-wider uppercase ${
+              isDark ? "text-[#7A766E]" : "text-[#8B978D]"
+            }`}
+          >
+            📷 MEAL LOGGED WITH BALAVIE
+          </span>
+        </div>
+      )}
 
       {/* Stat Strip */}
       <div
@@ -175,17 +183,24 @@ export default function MealCard({
       </div>
 
       {/* Coach's note row */}
-      <div className={`p-4 space-y-1.5 ${isDark ? "bg-[#1E1C1A]/50" : "bg-[#F3F6F1]/40"}`}>
-        <div className="flex items-center gap-1.5">
-          <MessageSquare className="w-3.5 h-3.5 text-[#1CA35A] dark:text-[#3ECF8E]" />
-          <span className="text-[9px] font-mono font-bold tracking-wider text-[#1CA35A] dark:text-[#3ECF8E] uppercase">
-            COACH'S NOTE
-          </span>
-        </div>
-        <p className={`text-xs leading-relaxed ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-          {log.digestBetter || "Superb micro-nutrient selection! This supports baseline digestive speed and keeps insulin curves perfectly stable."}
-        </p>
-      </div>
+      {(() => {
+        const coachNoteText = (log.digestBetter && !isLegacyTriviaNote(log.digestBetter))
+          ? log.digestBetter
+          : generateCoachNote(log);
+        return (
+          <div className={`p-4 space-y-1.5 ${isDark ? "bg-[#1E1C1A]/50" : "bg-[#F3F6F1]/40"}`}>
+            <div className="flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5 text-[#1CA35A] dark:text-[#3ECF8E] shrink-0" />
+              <span className="text-[9px] font-mono font-bold tracking-wider text-[#1CA35A] dark:text-[#3ECF8E] uppercase">
+                COACH&apos;S NOTE
+              </span>
+            </div>
+            <p className={`text-xs leading-relaxed whitespace-pre-wrap ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
+              {coachNoteText}
+            </p>
+          </div>
+        );
+      })()}
 
       {/* Cheers footer action */}
       <div

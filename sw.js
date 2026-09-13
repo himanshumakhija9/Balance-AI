@@ -1,10 +1,10 @@
-const CACHE_NAME = 'balavie-v1';
+const CACHE_NAME = 'balavie-v5';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
-  '/icon-512.png',
-  '/pwa-icon.png'
+  '/icons/launchericon-192x192.png',
+  '/icons/launchericon-512x512.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -37,8 +37,18 @@ self.addEventListener('fetch', (event) => {
   // Only handle GET requests
   if (event.request.method !== 'GET') return;
 
-  // Let API/auth/external requests bypass PWA static cache
-  if (event.request.url.includes('/api/') || event.request.url.includes('identitytoolkit.googleapis.com') || event.request.url.includes('securetoken.googleapis.com')) {
+  const url = event.request.url;
+
+  // Let .well-known, API/auth/external/Firebase/Stripe/Gemini requests bypass PWA static cache
+  if (
+    url.includes('/.well-known/') ||
+    url.includes('/api/') ||
+    url.includes('identitytoolkit.googleapis.com') ||
+    url.includes('securetoken.googleapis.com') ||
+    url.includes('firestore.googleapis.com') ||
+    url.includes('generativelanguage.googleapis.com') ||
+    url.includes('stripe.com')
+  ) {
     return;
   }
 
@@ -55,12 +65,14 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       })
       .catch(() => {
-        // If network fails (offline), fall back to cached version if available
+        // If network fails (offline), fall back to cached version if available or index.html for navigation
         return caches.match(event.request).then((cachedResponse) => {
           if (cachedResponse) {
             return cachedResponse;
           }
-          // fallback or reject
+          if (event.request.mode === 'navigate') {
+            return caches.match('/index.html');
+          }
         });
       })
   );

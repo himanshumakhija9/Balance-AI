@@ -19,12 +19,12 @@ try {
 // Register the offline service worker for PWA support
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
+    navigator.serviceWorker.register('/sw.js', { scope: '/' })
       .then((registration) => {
-        console.log('Mindful PWA ServiceWorker registered with scope: ', registration.scope);
+        console.log('Balavie PWA ServiceWorker registered with scope: ', registration.scope);
       })
       .catch((error) => {
-        console.warn('Mindful PWA ServiceWorker registration failed: ', error);
+        console.warn('Balavie PWA ServiceWorker registration failed: ', error);
       });
   });
 }

@@ -42,14 +42,106 @@ function writeServerLogs(logs: any[]): void {
   }
 }
 
-// Host PWA specific assets explicitly
-app.get("/manifest.json", (req, res) => {
-  res.redirect(301, "/manifest.webmanifest");
+// Host PWA and TWA assets explicitly with proper Content-Type and zero redirects
+app.get("/.well-known/assetlinks.json", (req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  const candidates = [
+    path.join(process.cwd(), "public", ".well-known", "assetlinks.json"),
+    path.join(process.cwd(), "dist", ".well-known", "assetlinks.json")
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return res.sendFile(candidate);
+    }
+  }
+  // Hardcoded permanent fallback containing the exact approved association if file is somehow missing
+  return res.status(200).json([
+    {
+      "relation": [
+        "delegate_permission/common.handle_all_urls"
+      ],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.himanshumakhija.balavie",
+        "sha256_cert_fingerprints": [
+          "7C:51:21:3B:9A:E8:DB:C9:D8:2F:BC:8A:E6:B2:42:1D:1E:A6:CB:8A:AB:53:D6:4A:44:87:B4:6A:89:E2:29:CB",
+          "B2:16:5A:58:3F:2F:47:CE:7B:4B:54:3B:AF:DB:66:39:A9:1E:B1:FE:7A:3E:D4:9A:58:C1:52:45:0C:2F:E7:1D",
+          "7C:41:22:FD:40:44:8F:56:8C:80:33:27:E9:38:A8:58:79:7B:81:71:8D:73:6D:FD:A7:3B:BB:A4:90:58:35:23"
+        ]
+      }
+    }
+  ]);
+});
+
+app.get(["/manifest.webmanifest", "/manifest.json"], (req, res) => {
+  res.setHeader("Content-Type", "application/manifest+json");
+  const candidates = [
+    path.join(process.cwd(), "dist", "manifest.webmanifest"),
+    path.join(process.cwd(), "public", "manifest.webmanifest"),
+    path.join(process.cwd(), "dist", "manifest.json"),
+    path.join(process.cwd(), "public", "manifest.json")
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return res.sendFile(candidate);
+    }
+  }
+  return res.status(404).send("Manifest not found");
 });
 
 app.get("/sw.js", (req, res) => {
   res.setHeader("Content-Type", "application/javascript");
-  res.sendFile(path.join(process.cwd(), "sw.js"));
+  const candidates = [
+    path.join(process.cwd(), "dist", "sw.js"),
+    path.join(process.cwd(), "public", "sw.js"),
+    path.join(process.cwd(), "sw.js")
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return res.sendFile(candidate);
+    }
+  }
+  return res.status(404).send("Service worker not found");
+});
+
+app.get("/icons/:file", (req, res) => {
+  const fileName = path.basename(req.params.file);
+  const candidates = [
+    path.join(process.cwd(), "dist", "icons", fileName),
+    path.join(process.cwd(), "public", "icons", fileName)
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      return res.sendFile(candidate);
+    }
+  }
+  return res.status(404).send("Icon not found");
+});
+
+app.get(["/pwa-icon.png", "/launchericon-192x192.png", "/launchericon-512x512.png"], (req, res) => {
+  const fileName = path.basename(req.path);
+  const candidates = [
+    path.join(process.cwd(), "dist", fileName),
+    path.join(process.cwd(), "public", fileName),
+    path.join(process.cwd(), "dist", "icons", fileName),
+    path.join(process.cwd(), "public", "icons", fileName)
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      return res.sendFile(candidate);
+    }
+  }
+  return res.status(404).send("Icon not found");
 });
 
 function sanitizeInputText(text: string): string {
@@ -154,7 +246,11 @@ function generateFallbackResponse(text: string, withPhoto: boolean, localHour: n
         ]
       },
       insights: {
-        digestBetter: `You logged ${calories} kcal with precise macronutrients: P: ${protein}g, C: ${carbs}g, F: ${fat}g. This manual baseline entry ensures 100% computational integrity.`,
+        digestBetter: protein >= 20
+          ? `Solid protein foundation on this plate; pairing your next meal with complex carbs will keep energy sustained. The protein supplies amino acids to support lean muscle repair.`
+          : carbs > 35 && protein < 14
+          ? `This meal is carb-heavy with little protein; pairing your next one with eggs, tofu, or Greek yogurt will help balance the day.`
+          : `Balanced nutrient spread on this meal; keeping a similar ratio on your next plate will maintain great momentum.`,
         bestTimeOfDay: `Your logged macro profile is actively accounted for. For your next meal, balance your intake according to your remaining daily nutrient targets.`,
         activityToEliminate: `✅ **WHAT TO DO (Light Work/Exercise):** Proceed with healthy daily habits mapped to your metabolic targets.\n❌ **WHAT NOT TO DO:** Avoid sitting completely idle if you consumed high-carb foods, to prevent glycemic pooling.`,
         whatToDo: `Continue tracking meals with exact specifications to maintain maximum precision.`,
@@ -332,17 +428,17 @@ function generateFallbackResponse(text: string, withPhoto: boolean, localHour: n
     }
 
     // Dynamic nutritional insights
-    let digestBetter = `This meal delivers ${totalCalories} calories, offering a supportive nutrient yield to keep your systems perfectly fueled.`;
-    let bestTimeOfDay = `For your next meal, focus on a high-protein additions to balance your intake.`;
+    let digestBetter = `Balanced nutrient spread on this meal; keeping a similar ratio on your next plate will maintain great momentum.`;
+    let bestTimeOfDay = `For your next meal, focus on a high-protein addition to balance your intake.`;
     let activityToEliminate = `✅ **WHAT TO DO (Exercise/Light Walk):** Take a brisk 10 to 15-minute walk to prompt immediate skeletal muscle glucose shuttling.\n❌ **WHAT NOT TO DO:** Avoid sitting completely idle directly after eating.`;
 
-    if (totalCarbs > 40) {
-      digestBetter = `By selecting this meal, your system secures ${totalCalories} calories with a supportive carbohydrate yield. Complex carbs provide steady-state glycogen to keep cellular mitochondria perfectly fueled.`;
-      bestTimeOfDay = `With ${totalCarbs}g of carbohydrates, your neural energy is excellent. For your next meal, focus on a high-protein addition to ensure muscle preservation and prevent glycemic spikes.`;
+    if (totalCarbs > 40 && totalProtein < 15) {
+      digestBetter = `This meal is carb-heavy with little protein; pairing your next one with eggs, tofu, or Greek yogurt will help balance the day.`;
+      bestTimeOfDay = `With ${totalCarbs}g of carbohydrates, neural energy is high. For your next meal, focus on a high-protein addition to balance your macros and prevent glycemic spikes.`;
       activityToEliminate = `✅ **WHAT TO DO (Exercise/Light Walk):** Take a brisk 10 to 15-minute walk to prompt immediate skeletal muscle glucose shuttling and optimize insulin action.\n❌ **WHAT NOT TO DO:** Avoid sitting completely idle or lying down directly after eating, which can trigger digestive sluggishness.`;
     } else if (totalProtein > 20) {
-      digestBetter = `This protein-rich meal delivers active amino acids to support lean muscle fiber rebuilding and tissue synthesis, boosting your systemic metabolic rate.`;
-      bestTimeOfDay = `With ${totalProtein}g of complete protein, your muscle building blocks are fully saturated. Next time, introduce complex carbohydrates to replenish muscle glycogen.`;
+      digestBetter = `Strong protein foundation on this plate; pairing your next meal with complex carbs like oats, quinoa, or sweet potato will help sustain steady energy. The protein supplies amino acids to kickstart muscle repair.`;
+      bestTimeOfDay = `With ${totalProtein}g of complete protein, your muscle building blocks are fully supplied. Next time, introduce complex carbohydrates to replenish muscle glycogen.`;
       activityToEliminate = `✅ **WHAT TO DO (Focus Work):** Harness the steady amino drip to focus deeply on complex cognitive tasks, coding, or detailed logical synthesis.\n❌ **WHAT NOT TO DO:** Avoid skipping a nutrient-dense vegetable serving in your next portion.`;
     }
 
@@ -892,7 +988,12 @@ Focus entirely on support, physical freedom, and healthy metabolic flows. Never 
 
 Strict content requirements for 'insights' (MUST BE TAILORED DYNAMICALLY BASED ON TODAY'S CUMULATIVE MACROS):
 1. DO NOT give past-tense advice (such as 'chew your food', 'sit upright', or 'eat slower'). 
-2. In 'digestBetter', highlight physical biochemical achievements of this specific food (e.g. 'By consuming this meal, you secured X% of your daily potassium/manganese/calcium/phosphate/iron intake' or similar biochemical/mineral markers) to show what active benefits they just gave to their body.
+2. In 'digestBetter' (Coach's Note for this meal):
+   Build an actionable note from up to three parts, in this exact priority order:
+   - Part 1 (Only if an active imbalance or shortfall exists in [Today's Cumulative Nutrient Intake so far]): Tie the meal to whatever is currently flagged or trailing (e.g. "This meal added 23g protein, closing about a third of today's shortfall," or "This pushed you further above today's calorie range — tomorrow's a good reset."). If today is balanced or no shortfall exists, DO NOT force a deficit narrative.
+   - Part 2 (Mandatory, always present): One forward-looking tip based on this specific meal's own macro composition (e.g. "This meal is carb-heavy with little protein; pairing your next one with eggs or yogurt will help balance the day.").
+   - Part 3 (Optional, use sparingly): One brief "why" fact about a nutrient in the meal, but ONLY when it has a real behavioral consequence attached (e.g. fibre and satiety, protein and muscle repair) — NEVER a standalone milligram statistic with no explanation.
+   - ABSOLUTE BAN: Drop the old style of trivia note entirely. NEVER write phrases like 'you secured approximately 280mg of phosphorus, assisting your cellular ATP energy cycles' or similar milligram/cellular trivia.
 3. In 'bestTimeOfDay', you MUST consult the user's [Today's Cumulative Nutrient Intake so far] listed below. Tailor your next-meal suggestions and additions directly to resolve any deficiencies or overconsumptions. If today's carbohydrates are high (e.g., approaching or exceeding 220g), explicitly note this and warn them against consuming fast-acting starches or pastries. If today's protein is low (well below ${proteinTarget}g), suggest protein-rich, diet-compliant additions (e.g. tofu/tempeh/lentils/seeds for vegetarian, clean eggs/salmon/chicken for omnivore, etc.) to balance their intake. Include circadian and caffeine timing guidelines (e.g. enjoy food in the morning but avoid eating directly after caffeine to prevent sharp stress-cortisol-insulin spikes).
 4. In 'activityToEliminate' (representing what physical action they should do right now vs what they cannot/should not do), provide a highly specific recommendation starting with WHAT TO DO vs WHAT NOT TO DO. Do NOT write generic advice like 'go for a walk'. Explain how key nutrients are activating body systems (glycogen synthesis, ATP cycling, muscle fiber transportation) and map this to activities, taking into account the current hour of the day (Current hour: ${parsedLocalHour}):
    - Clearly structure your output using exactly this format:
@@ -914,9 +1015,11 @@ Strict content requirements for 'insights' (MUST BE TAILORED DYNAMICALLY BASED O
    - The user's specified diet type is: '${dietType || "None specified"}'.
    - You MUST customize all meal suggestions, missing nutrient additions, and 'whatToDo' / 'whatNotToDo' to strictly and absolutely adhere to this dietary preference.
    - CRITICAL RULES:
-     - If the dietary preference contains 'Vegetarian' (or similar), you are STRICTLY FORBIDDEN from suggesting chicken, turkey, beef, pork, bacon, fish, seafood, gelatin, or any other meat/flesh. Only suggest vegetarian protein sources like tofu, tempeh, edamame, lentils, beans, chickpeas, Greek yogurt, cottage cheese, eggs, seeds, and nuts.
-     - If the dietary preference contains 'Vegan' (or similar), you are STRICTLY FORBIDDEN from suggesting any animal products whatsoever, including meat, fish, poultry, eggs, dairy, milk, cheese, honey, or whey. Only suggest plant-based proteins.
-     - If the dietary preference contains 'Keto' (or similar), focus purely on low-carb, high-fat, moderate-protein items, and avoid high-carb additions like grains, potatoes, sweet potatoes, or sugar.
+     - If the dietary preference is 'Non-vegetarian' (or similar), there are no meat restrictions.
+     - If the dietary preference is 'Pescatarian' (or similar), you may suggest fish, shellfish, and seafood, but you are STRICTLY FORBIDDEN from suggesting poultry (chicken, turkey), beef, pork, or any other land animal meat.
+     - If the dietary preference is 'Vegetarian' (and NOT Non-vegetarian), you are STRICTLY FORBIDDEN from suggesting chicken, turkey, beef, pork, bacon, fish, seafood, gelatin, or any other meat/flesh. Only suggest vegetarian protein sources like tofu, tempeh, edamame, lentils, beans, chickpeas, Greek yogurt, cottage cheese, eggs, seeds, and nuts.
+     - If the dietary preference is 'Vegan' (or similar), you are STRICTLY FORBIDDEN from suggesting any animal products whatsoever, including meat, fish, poultry, eggs, dairy, milk, cheese, honey, or whey. Only suggest plant-based proteins.
+     - If the dietary preference is 'Keto' (or similar), focus purely on low-carb, high-fat, moderate-protein items, and avoid high-carb additions like grains, potatoes, sweet potatoes, or sugar.
      - If the dietary preference contains any allergies (e.g. 'Gluten-Free', 'Nut-Free', etc.), you must strictly avoid suggesting any food items containing those allergens.
    - Always verify that EVERY SINGLE food item you suggest in any text field (including 'whatToDo', 'whatNotToDo', 'digestBetter', etc.) is 100% compliant with the dietary preference.
 
@@ -986,7 +1089,7 @@ Strict JSON Response Schema Rules:
                   type: Type.OBJECT,
                   description: "Wellness and positive motion highlights",
                   properties: {
-                    digestBetter: { type: Type.STRING, description: "Detailed specific minerals and chemicals gained from this meal and how they support metabolic systems. Do not list past-tense digestion instructions." },
+                    digestBetter: { type: Type.STRING, description: "Actionable Coach's Note: 1) Tie to flagged shortfall if any, 2) Forward-looking tip based on this meal's macros, 3) Optional brief behavioral consequence fact. No milligram trivia or cellular ATP jargon." },
                     bestTimeOfDay: { type: Type.STRING, description: "Low or missing macronutrients advice with additions for the next meal, plus timing guidelines relative to caffeine, cortisol, and circadian rhythms." },
                     activityToEliminate: { type: Type.STRING, description: "Extremely actionable non-generic biochemically-mapped suggestion for what to do now, taking into account user local time context." },
                     whatToDo: { type: Type.STRING, description: "Dynamic tailored recommendation of exactly what ingredient, action, or balance to focus on NEXT based on today's logged macros." },
@@ -1050,17 +1153,19 @@ Strict JSON Response Schema Rules:
   }
 });
 
-// Explicit route for PWA manifest to ensure correct MIME type
-app.get("/manifest.webmanifest", (req, res) => {
-  res.setHeader("Content-Type", "application/manifest+json");
-  const prodPath = path.join(process.cwd(), "dist", "manifest.webmanifest");
-  const devPath = path.join(process.cwd(), "public", "manifest.webmanifest");
-  if (fs.existsSync(prodPath)) {
-    return res.sendFile(prodPath);
-  } else if (fs.existsSync(devPath)) {
-    return res.sendFile(devPath);
+// Explicit route for Digital Asset Links (.well-known/assetlinks.json)
+app.get("/.well-known/assetlinks.json", (req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  const candidates = [
+    path.join(process.cwd(), "dist", ".well-known", "assetlinks.json"),
+    path.join(process.cwd(), "public", ".well-known", "assetlinks.json")
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return res.sendFile(candidate);
+    }
   }
-  return res.status(404).send("Manifest not found");
+  return res.status(404).send("Assetlinks file not found");
 });
 
 // Configure Vite integration or serve static bundles

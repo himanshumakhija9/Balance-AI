@@ -217,7 +217,7 @@ export default function BalanceRing({
         </div>
         <div className={`flex flex-col border-x ${isDark ? "border-[#2C2A27]" : "border-[#E4EAE2]"}`}>
           <span className={`text-[9px] uppercase tracking-wider ${isDark ? "text-[#7A766E]" : "text-[#8B978D]"}`}>
-            TARGET
+            IDEAL
           </span>
           <span className={`text-base font-extrabold font-display leading-none mt-1 ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
             {calTarget} <span className="text-[10px] font-normal opacity-60">KCAL</span>

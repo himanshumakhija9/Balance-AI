@@ -15,22 +15,76 @@
 
 @variant dark (.dark &);
 
+:root {
+  color-scheme: dark;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  scroll-behavior: smooth;
+  height: 100%;
+  overscroll-behavior-y: none;
+  background-color: #0D0D0D;
+  color-scheme: dark;
+}
+
 body {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  background-color: #0D0D0D;
+  color-scheme: dark;
 }
 
-/* Custom scrollbar styling for history logs container */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
+#root {
+  background-color: #0D0D0D;
+  min-height: 100dvh;
 }
-.custom-scrollbar::-webkit-scrollbar-track {
+
+.dark body {
+  background-color: #0D0D0D;
+}
+
+/* Re-enable text selection for input fields, textareas, and body text */
+input, textarea, p, h1, h2, h3, h4, h5, h6, span {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button, a, select, [role="button"] {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+/* Custom scrollbar styling if needed, but page-level scrolling is standard */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
   background: transparent;
 }
-.custom-scrollbar::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-thumb {
   background: rgba(140, 140, 140, 0.25);
   border-radius: 9999px;
 }
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(140, 140, 140, 0.45);
+
+/* Safe Area Inset Helpers */
+.pb-safe {
+  padding-bottom: max(2rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pt-safe {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+}
+
+.bottom-safe {
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
 }

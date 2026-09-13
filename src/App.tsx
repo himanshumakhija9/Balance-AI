@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { 
   Flame, 
   Dumbbell, 
@@ -34,21 +34,39 @@ import {
   User,
   Leaf,
   Key,
+  Lock,
+  Coins,
   Eye,
   EyeOff,
   ExternalLink,
   ShieldCheck,
-  Share2
+  Share2,
+  Check,
+  ArrowRight,
+  ChevronDown,
+  Search,
+  Mic,
+  Square
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { MealLog, MealAnalysisResponse } from "./types";
-import BalanceRing from "./components/BalanceRing";
-import MacroBars from "./components/MacroBars";
+import BalanceScoreHero from "./components/BalanceScoreHero";
+import WorthALookSection from "./components/WorthALookSection";
+import BalanceScoreDetailSheet from "./components/BalanceScoreDetailSheet";
+import LifestyleGoalModal from "./components/LifestyleGoalModal";
+import { LifestyleGoal, normalizeGoal, calculateBalaviScore, computeWorthALookFlags, generateCoachNote } from "./lib/scoring";
+import BalanceMealCard from "./components/BalanceMealCard";
 import CalorieChart from "./components/CalorieChart";
 import MealCard from "./components/MealCard";
+import HistoryDateNavigator from "./components/HistoryDateNavigator";
+import HistoryDailySummary from "./components/HistoryDailySummary";
+import HistoryMealsCard from "./components/HistoryMealsCard";
+import HistoryCalorieTrend from "./components/HistoryCalorieTrend";
+import HistorySearchModal from "./components/HistorySearchModal";
+import MealDetailModal from "./components/MealDetailModal";
 import { calculateTargets, Lifestyle } from "./lib/nutrition";
 import { auth, db, googleProvider } from "./firebase";
-import { signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged, reauthenticateWithPopup, deleteUser } from "firebase/auth";
+import { signInWithPopup, signOut, onAuthStateChanged, reauthenticateWithPopup, deleteUser, setPersistence, browserLocalPersistence } from "firebase/auth";
 import { collection, doc, setDoc, deleteDoc, getDocs, query, writeBatch } from "firebase/firestore";
 import { saveMealPhoto, deleteMealPhoto, clearAllMealPhotos, getAllMealPhotosMap } from "./lib/photoStore";
 
@@ -115,7 +133,7 @@ function cleanForFirestore(obj: any): any {
   return obj;
 }
 
-function compressImage(base64Str: string, maxWidth = 500, maxHeight = 500, quality = 0.65): Promise<string> {
+function compressImage(base64Str: string, maxWidth = 1200, maxHeight = 1200, quality = 0.82): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
     img.src = base64Str;
@@ -274,8 +292,21 @@ export default function App() {
         return savedTheme;
       }
     } catch {}
-    return "light";
+    return "dark";
   });
+
+  // Sync document class and theme-color meta tag
+  useEffect(() => {
+    if (themeMode === 'dark') {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+    const metaTheme = document.querySelector("meta[name='theme-color']");
+    if (metaTheme) {
+      metaTheme.setAttribute("content", "#0D0D0D");
+    }
+  }, [themeMode]);
 
   // Cheers state for Strava-style kudos
   const [cheers, setCheers] = useState<Record<string, number>>(() => {
@@ -293,7 +324,7 @@ export default function App() {
     localStorage.setItem("mindful_flow_meal_cheers", JSON.stringify(updated));
   };
 
-  // Dual-mode Unified Auth state variables
+  // Unified Auth state variables
   const [user, setUser] = useState<any>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [profileFetched, setProfileFetched] = useState(false);
@@ -302,7 +333,16 @@ export default function App() {
 
   // Personalized Diet Type indicating text
   const [dietType, setDietType] = useState<string>(() => {
-    return localStorage.getItem("mindful_flow_diet_type") || "";
+    const saved = localStorage.getItem("mindful_flow_diet_type");
+    if (!saved) return "";
+    const valid = ["vegetarian", "vegan", "pescatarian", "non-vegetarian", "keto"];
+    if (valid.includes(saved.toLowerCase())) {
+      const match = ["Vegetarian", "Vegan", "Pescatarian", "Non-vegetarian", "Keto"].find(
+        (v) => v.toLowerCase() === saved.toLowerCase()
+      );
+      return match || saved;
+    }
+    return "";
   });
 
   // Body weight state in kilograms
@@ -325,6 +365,21 @@ export default function App() {
     }
     return 'moderate';
   });
+
+  // Lifestyle Goal state (balanced, strength, fat_loss, endurance)
+  const [lifestyleGoal, setLifestyleGoal] = useState<LifestyleGoal>(() => {
+    const cached = localStorage.getItem("mindful_flow_lifestyle_goal");
+    return normalizeGoal(cached || undefined);
+  });
+
+  // Goal Setup Modal state (one-time overlay on launch/update)
+  const [hasSeenGoalSetup, setHasSeenGoalSetup] = useState<boolean>(() => {
+    return localStorage.getItem("balavie_has_seen_goal_setup") === "true";
+  });
+  const [showGoalSetupModal, setShowGoalSetupModal] = useState<boolean>(false);
+
+  // Balance Score Explained bottom sheet state
+  const [isScoreDetailOpen, setIsScoreDetailOpen] = useState<boolean>(false);
 
   // Unique chronological timestamps when app was active to trace long usage streak
   const [activeDates, setActiveDates] = useState<string[]>(() => {
@@ -361,6 +416,15 @@ export default function App() {
   // Historical meal logs loaded locally or synced from Firestore
   const [pastLogs, setPastLogs] = useState<MealLog[]>([]);
 
+  // Selected date for History daily nutrition diary
+  const [selectedHistoryDate, setSelectedHistoryDate] = useState<Date>(() => new Date());
+
+  // History secondary search modal state
+  const [isHistorySearchOpen, setIsHistorySearchOpen] = useState(false);
+
+  // Selected meal for detail view modal
+  const [selectedMealForDetail, setSelectedMealForDetail] = useState<MealLog | null>(null);
+
   // Search filter query string
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -382,6 +446,7 @@ export default function App() {
   // PWA elements holding states
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstallable, setIsInstallable] = useState(false);
+  const [isDietDropdownOpen, setIsDietDropdownOpen] = useState(false);
 
   // 18+ Age Verification & Onboarding States
   const [ageVerified18Plus, setAgeVerified18Plus] = useState<boolean>(() => {
@@ -457,6 +522,194 @@ export default function App() {
   const [tempApiKeyInput, setTempApiKeyInput] = useState<string>(customApiKey);
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
   const [apiKeySaveNotice, setApiKeySaveNotice] = useState<string | null>(null);
+
+  // First-time Gemini API Key Intro Modal state (gated on 'Analyse meal' or PATH B recording stop)
+  const [hasSeenKeyIntro, setHasSeenKeyIntro] = useState<boolean>(() => {
+    return localStorage.getItem("hasSeenKeyIntro") === "true";
+  });
+  const [showKeyIntroModal, setShowKeyIntroModal] = useState<boolean>(false);
+
+  const handleDismissKeyIntro = () => {
+    localStorage.setItem("hasSeenKeyIntro", "true");
+    setHasSeenKeyIntro(true);
+    setShowKeyIntroModal(false);
+  };
+
+  const handleAddKeyFromIntro = () => {
+    localStorage.setItem("hasSeenKeyIntro", "true");
+    setHasSeenKeyIntro(true);
+    setShowKeyIntroModal(false);
+    setActiveTab("settings");
+    setTimeout(() => {
+      document.getElementById("ai-connection-section")?.scrollIntoView({ behavior: "smooth" });
+    }, 150);
+  };
+
+  // Voice recording state (Browser SpeechRecognition)
+  const [isRecordingVoice, setIsRecordingVoice] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  // Voice recording refs
+  const voiceTimerRef = useRef<any>(null);
+  const recognitionRef = useRef<any>(null);
+  const baseTextRef = useRef<string>("");
+  const finalTranscriptRef = useRef<string>("");
+
+  const startVoiceTimer = () => {
+    if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
+    setRecordingSeconds(0);
+    voiceTimerRef.current = setInterval(() => {
+      setRecordingSeconds((prev) => {
+        if (prev >= 59) {
+          // Hard cap at 60 seconds - stop recognition
+          if (voiceTimerRef.current) {
+            clearInterval(voiceTimerRef.current);
+            voiceTimerRef.current = null;
+          }
+          handleStopVoiceRecording();
+          return 60;
+        }
+        return prev + 1;
+      });
+    }, 1000);
+  };
+
+  const stopVoiceTimer = () => {
+    if (voiceTimerRef.current) {
+      clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+  };
+
+  const cleanupVoiceRecording = () => {
+    stopVoiceTimer();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch (_) {}
+      recognitionRef.current = null;
+    }
+    setIsRecordingVoice(false);
+  };
+
+  const handleStartVoiceRecording = () => {
+    setVoiceError(null);
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceError("Speech recognition is not supported in this browser. Please type your meal.");
+      return;
+    }
+
+    try {
+      // If an existing recognition instance is somehow active, clean it up first
+      if (recognitionRef.current) {
+        cleanupVoiceRecording();
+      }
+
+      const recognition = new SpeechRec();
+
+      // Key architectural fix: continuous = false so the session naturally ends after a single utterance
+      // (or when user pauses / finishes), rather than needing to be kept alive indefinitely via restarts.
+      // NO auto-restart-on-end logic exists, preventing browser result index resets from multiplying words.
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.lang = "en-US";
+
+      // Store baseline existing text so voice input appends smoothly to existing input
+      const currentText = textInput.trim();
+      baseTextRef.current = currentText;
+      finalTranscriptRef.current = "";
+
+      let interimTranscript = "";
+
+      recognition.onstart = () => {
+        setIsRecordingVoice(true);
+        setVoiceError(null);
+        startVoiceTimer();
+      };
+
+      recognition.onresult = (event: any) => {
+        // Reset interim guess completely on every event — never accumulate interim text
+        interimTranscript = "";
+
+        // Iterate strictly from event.resultIndex onwards
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const item = event.results[i];
+          const piece = item[0]?.transcript || "";
+          if (item.isFinal) {
+            // Only finalized segments get permanently appended to finalTranscript
+            finalTranscriptRef.current = finalTranscriptRef.current
+              ? `${finalTranscriptRef.current} ${piece.trim()}`
+              : piece.trim();
+          } else {
+            // Interim is an in-progress preview only, replaced each event
+            interimTranscript = interimTranscript ? `${interimTranscript} ${piece}` : piece;
+          }
+        }
+
+        // Combine finalized text + current active interim preview
+        const spoken = (
+          finalTranscriptRef.current +
+          (interimTranscript ? (finalTranscriptRef.current ? " " : "") + interimTranscript : "")
+        ).trim();
+
+        const base = baseTextRef.current;
+        const combined = base ? (spoken ? `${base} ${spoken}` : base) : spoken;
+        setTextInput(combined);
+      };
+
+      recognition.onerror = (event: any) => {
+        console.warn("Speech recognition error:", event?.error);
+        if (event?.error === "not-allowed" || event?.error === "permission-denied") {
+          setVoiceError("Microphone access is off. You can still type or upload a photo instead.");
+        } else if (event?.error === "no-speech") {
+          // No speech detected during the session
+          setVoiceError("Didn't catch that — try again or type it in.");
+        } else if (event?.error !== "aborted") {
+          setVoiceError("Couldn't recognize speech. Try again or type it in.");
+        }
+        cleanupVoiceRecording();
+      };
+
+      recognition.onend = () => {
+        // Recognition naturally ended (pause in speech or manually stopped).
+        // CRITICAL: DO NOT auto-restart recognition here!
+        stopVoiceTimer();
+        setTextInput((prev) => prev.trim());
+        setIsRecordingVoice(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch (err: any) {
+      console.warn("Failed to start SpeechRecognition:", err);
+      cleanupVoiceRecording();
+      setVoiceError("Microphone could not be started. Try again or type it in.");
+    }
+  };
+
+  const handleStopVoiceRecording = () => {
+    stopVoiceTimer();
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (_) {}
+    }
+    setTextInput((prev) => prev.trim());
+    setIsRecordingVoice(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      cleanupVoiceRecording();
+    };
+  }, []);
 
   // Meal Photo Sharing and Privacy Modal state
   const [sharingLog, setSharingLog] = useState<MealLog | null>(null);
@@ -655,7 +908,7 @@ export default function App() {
     setGeminiConsentCheckboxChecked(false);
   };
 
-  const handleSaveApiKey = () => {
+  const handleSaveApiKey = async () => {
     if (!ageVerified18Plus || !geminiConsentGranted) {
       setApiKeySaveNotice("18+ verification and Gemini consent are required before saving an API key.");
       setShowOnboardingModal(true);
@@ -664,6 +917,8 @@ export default function App() {
     const trimmed = tempApiKeyInput.trim();
     setCustomApiKey(trimmed);
     localStorage.setItem("mindful_flow_custom_api_key", trimmed);
+    localStorage.setItem("hasSeenKeyIntro", "true");
+    setHasSeenKeyIntro(true);
     setApiKeySaveNotice("API Key saved securely in local storage! AI meal analysis enabled.");
     setTimeout(() => setApiKeySaveNotice(null), 4000);
   };
@@ -672,7 +927,7 @@ export default function App() {
     setCustomApiKey("");
     setTempApiKeyInput("");
     localStorage.removeItem("mindful_flow_custom_api_key");
-    setApiKeySaveNotice("API Key removed. Add your Gemini API key in Settings to use AI meal analysis.");
+    setApiKeySaveNotice("API Key removed.");
     setTimeout(() => setApiKeySaveNotice(null), 4000);
   };
 
@@ -683,18 +938,24 @@ export default function App() {
     const code = err.code || "";
     const msg = err.message || String(err);
 
-    if (code === "auth/unauthorized-domain") {
-      const currentDomain = typeof window !== "undefined" ? window.location.hostname : "this domain";
-      return `Domain not authorized in Firebase (${currentDomain}). Please add "${currentDomain}" to Authorized Domains in Firebase Console > Authentication > Settings.`;
-    }
     if (code === "auth/popup-blocked") {
-      return "Sign-in popup was blocked by your browser. Please allow popups or use redirect sign-in below.";
+      return "Sign-in popup was blocked by your browser. Please tap Sign In again and allow popups if prompted.";
     }
     if (code === "auth/popup-closed-by-user") {
       return "Sign-in window was closed before completing.";
     }
     if (code === "auth/cancelled-popup-request") {
       return "Sign-in request was cancelled by a newer request.";
+    }
+    if (code === "auth/unauthorized-domain") {
+      const currentDomain = typeof window !== "undefined" ? window.location.hostname : "this domain";
+      return `Domain not authorized in Firebase (${currentDomain}). Please add "${currentDomain}" to Authorized Domains in Firebase Console > Authentication > Settings.`;
+    }
+    if (code === "auth/web-storage-unsupported") {
+      return "Web storage or cookies are disabled/unsupported in this browser environment. Please enable third-party cookies or web storage in browser settings.";
+    }
+    if (code === "auth/operation-not-supported-in-this-environment") {
+      return "Popup sign-in is not supported in this browser environment.";
     }
     if (code === "auth/operation-not-allowed") {
       return "Google Sign-In is not enabled in Firebase Console. Enable Google under Authentication > Sign-in method.";
@@ -710,29 +971,36 @@ export default function App() {
     return `Sign-in error: ${cleanMsg || msg}`;
   };
 
-  // Check for redirect sign-in result on initialization
+  // Initialize Firebase Auth persistence and set up auth state listener
   useEffect(() => {
-    getRedirectResult(auth)
-      .then((result) => {
-        if (result?.user) {
-          setAuthError(null);
-        }
-      })
-      .catch((err: any) => {
-        console.error("Redirect sign-in result error:", err);
-        if (err?.code !== "auth/popup-closed-by-user") {
-          setAuthError(formatAuthError(err));
+    let isMounted = true;
+
+    const initAuth = async () => {
+      try {
+        await setPersistence(auth, browserLocalPersistence);
+      } catch (pErr) {
+        console.warn("Could not explicitly set auth persistence:", pErr);
+      }
+
+      const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+        if (isMounted) {
+          setUser(firebaseUser);
+          setAuthChecking(false);
         }
       });
-  }, []);
 
-  // Listen for Auth changes and trigger synchronization
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-      setAuthChecking(false);
+      return unsub;
+    };
+
+    let unsubFn: (() => void) | null = null;
+    initAuth().then(unsub => {
+      if (unsub) unsubFn = unsub;
     });
-    return unsub;
+
+    return () => {
+      isMounted = false;
+      if (unsubFn) unsubFn();
+    };
   }, []);
 
   // Log active dates to calculate daily consistency streak
@@ -854,6 +1122,11 @@ export default function App() {
                   geminiConsentVersion: dat.geminiConsentVersion || "1.0"
                 }));
               }
+              if (dat.lifestyleGoal !== undefined) {
+                const canonical = normalizeGoal(String(dat.lifestyleGoal));
+                setLifestyleGoal(canonical);
+                localStorage.setItem("mindful_flow_lifestyle_goal", canonical);
+              }
             }
           });
           setProfileFetched(true);
@@ -957,15 +1230,8 @@ export default function App() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setErrorMessage("Please select a valid image file.");
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      if (cameraInputRef.current) cameraInputRef.current.value = "";
-      return;
-    }
-
-    if (file.size > 3 * 1024 * 1024) {
-      setErrorMessage("Please choose an image smaller than 3 MB.");
+    if (!file.type.startsWith("image/") && !file.name.match(/\.(jpg|jpeg|png|webp|heic|heif)$/i)) {
+      setErrorMessage("Please select a valid image file (JPG, PNG, WebP).");
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (cameraInputRef.current) cameraInputRef.current.value = "";
       return;
@@ -974,16 +1240,25 @@ export default function App() {
     const reader = new FileReader();
     reader.onloadend = async () => {
       const rawBase64 = reader.result as string;
+      if (!rawBase64 || typeof rawBase64 !== "string") {
+        setErrorMessage("Could not load image file. Please try another photo.");
+        return;
+      }
+      // Show raw image preview immediately for instant UI feedback
+      setImageInput(rawBase64);
+      setErrorMessage(null);
+
+      // Compress asynchronously in background for storage & API payload
       try {
-        const compressed = await compressImage(rawBase64);
-        setImageInput(compressed);
-        setErrorMessage(null);
+        const compressed = await compressImage(rawBase64, 1200, 1200, 0.82);
+        if (compressed && compressed.startsWith("data:image/")) {
+          setImageInput(compressed);
+        }
       } catch (err) {
-        setImageInput(rawBase64);
-        setErrorMessage(null);
+        console.warn("Image compression fallback triggered:", err);
       }
     };
-    reader.onerror = () => setErrorMessage("Could not parse image.");
+    reader.onerror = () => setErrorMessage("Could not load image file. Please try another photo.");
     reader.readAsDataURL(file);
   };
 
@@ -1014,7 +1289,7 @@ export default function App() {
 
     const hasCustomKey = customApiKey && customApiKey.trim().length > 0;
     if (!hasCustomKey) {
-      setErrorMessage("Add your Gemini API key in Settings to use AI meal analysis.");
+      setShowKeyIntroModal(true);
       return;
     }
 
@@ -1173,7 +1448,30 @@ export default function App() {
             antioxidants: finalAntioxidants,
             portionDetected: portionDetectedToUse,
             ingredients: ingredientsToUse,
-            digestBetter: data.insights.digestBetter,
+            digestBetter: (() => {
+              const activeFlagsNow = computeWorthALookFlags(
+                todayCalories + finalCalories,
+                todayProtein + finalProtein,
+                todayCarbs + finalCarbs,
+                todayFat + finalFat,
+                todayFiber + finalFiber,
+                computedTargets,
+                lifestyleGoal
+              );
+              return generateCoachNote(
+                {
+                  name: nameToUse,
+                  calories: finalCalories,
+                  protein: finalProtein,
+                  carbs: finalCarbs,
+                  fat: finalFat,
+                  fiber: finalFiber,
+                },
+                activeFlagsNow,
+                computedTargets,
+                data.insights.digestBetter
+              );
+            })(),
             bestTimeOfDay: data.insights.bestTimeOfDay,
             activityToEliminate: data.insights.activityToEliminate,
             whatToDo: data.insights.whatToDo,
@@ -1383,7 +1681,7 @@ export default function App() {
     try {
       setHasDonated(true);
       localStorage.setItem("mindful_flow_has_donated", "true");
-      setDonationSuccessMessage(`Opening Buy Me a Coffee to buy the developer a coffee! Thank you for supporting continued health innovation! ☕💖`);
+      setDonationSuccessMessage(`Opening Stripe donation page to support Balavie! Thank you for supporting continued health innovation! 💖`);
 
       if (auth.currentUser) {
         try {
@@ -1395,45 +1693,25 @@ export default function App() {
         }
       }
 
-      const bmcUrl = `https://buymeacoffee.com/balavie?coffees=1`;
-      window.open(bmcUrl, "_blank", "noopener,noreferrer");
+      const donationUrl = "https://donate.stripe.com/7sY6oI0fQ0XQeiWcK9gIo00";
+      window.open(donationUrl, "_blank", "noopener,noreferrer");
     } catch (err: any) {
-      setErrorMessage(err.message || "Failed to proceed to Buy Me a Coffee page.");
+      setErrorMessage(err.message || "Failed to proceed to donation page.");
     } finally {
       setIsCoffeeLoading(false);
     }
   };
 
-  // Login handler supporting popup on desktop, automatic redirect on mobile/PWA, and manual redirect fallback
-  const handleLogin = async (forceRedirect = false) => {
+  // Login handler using popup flow on desktop and Android Chrome
+  const handleLogin = async () => {
     try {
       setErrorMessage(null);
       setAuthError(null);
       setIsLoggingIn(true);
 
-      const isMobileOrPWA = forceRedirect ||
-        /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-        (typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches) ||
-        (typeof navigator !== 'undefined' && (navigator as any).standalone === true);
-
-      if (isMobileOrPWA) {
-        await signInWithRedirect(auth, googleProvider);
-      } else {
-        try {
-          await signInWithPopup(auth, googleProvider);
-        } catch (e: any) {
-          if (e?.code === "auth/popup-blocked" || e?.code === "auth/popup-closed-by-user") {
-            // Fallback to redirect if popup is blocked or closed
-            try {
-              await signInWithRedirect(auth, googleProvider);
-              return;
-            } catch (redirectErr: any) {
-              setAuthError(formatAuthError(redirectErr));
-            }
-          } else {
-            setAuthError(formatAuthError(e));
-          }
-        }
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result?.user) {
+        setAuthError(null);
       }
     } catch (e: any) {
       console.error("Sign in error:", e);
@@ -1469,6 +1747,58 @@ export default function App() {
   const todayCarbs = todayLogs.reduce((sum, item) => sum + (item.carbs || 0), 0);
   const todayFat = todayLogs.reduce((sum, item) => sum + (item.fat || 0), 0);
   const todayFiber = todayLogs.reduce((sum, item) => {
+    if (item.fiber !== undefined) return sum + item.fiber;
+    return sum + Math.round((item.carbs || 0) * 0.1);
+  }, 0);
+
+  // User calculated targets
+  const computedTargets = calculateTargets(bodyWeight, bodyHeight, lifestyle, lifestyleGoal);
+
+  // Balavie Score details using Macro-First Algorithm
+  const scoreDetails = calculateBalaviScore(
+    todayCalories,
+    todayProtein,
+    todayCarbs,
+    todayFat,
+    todayFiber,
+    computedTargets,
+    lifestyleGoal
+  );
+
+  // "Worth a look" flags and paired recommendations (memoized to prevent flickering)
+  const worthALookFlags = useMemo(() => {
+    return computeWorthALookFlags(
+      todayCalories,
+      todayProtein,
+      todayCarbs,
+      todayFat,
+      todayFiber,
+      computedTargets,
+      lifestyleGoal
+    );
+  }, [todayCalories, todayProtein, todayCarbs, todayFat, todayFiber, computedTargets, lifestyleGoal]);
+
+  // Filtered meals specifically for the selected date in History
+  const selectedHistoryDayLogs = pastLogs.filter(log => {
+    const targetDateStr = selectedHistoryDate.toDateString();
+    if (log.dateStr) return log.dateStr === targetDateStr;
+    if (log.epochTime) return new Date(log.epochTime).toDateString() === targetDateStr;
+    if (log.timestamp) {
+      try {
+        const parsed = new Date(log.timestamp);
+        if (!isNaN(parsed.getTime())) return parsed.toDateString() === targetDateStr;
+      } catch (_) {}
+      const targetFormatted = selectedHistoryDate.toLocaleString("en-US", { month: "short", day: "numeric" });
+      return log.timestamp.includes(targetFormatted);
+    }
+    return false;
+  });
+
+  const selectedHistoryCalories = selectedHistoryDayLogs.reduce((sum, item) => sum + (item.calories || 0), 0);
+  const selectedHistoryProtein = selectedHistoryDayLogs.reduce((sum, item) => sum + (item.protein || 0), 0);
+  const selectedHistoryCarbs = selectedHistoryDayLogs.reduce((sum, item) => sum + (item.carbs || 0), 0);
+  const selectedHistoryFat = selectedHistoryDayLogs.reduce((sum, item) => sum + (item.fat || 0), 0);
+  const selectedHistoryFiber = selectedHistoryDayLogs.reduce((sum, item) => {
     if (item.fiber !== undefined) return sum + item.fiber;
     return sum + Math.round((item.carbs || 0) * 0.1);
   }, 0);
@@ -1549,14 +1879,54 @@ export default function App() {
     }
   };
 
-  // Preset diet pills
+  // Trigger one-time lifestyle goal setup modal for users
+  useEffect(() => {
+    if (!authChecking && ageVerified18Plus && geminiConsentGranted && !showOnboardingModal) {
+      if (!hasSeenGoalSetup) {
+        setShowGoalSetupModal(true);
+      }
+    }
+  }, [authChecking, ageVerified18Plus, geminiConsentGranted, showOnboardingModal, hasSeenGoalSetup]);
+
+  const handleSelectLifestyleGoal = (goal: LifestyleGoal) => {
+    const canonical = normalizeGoal(goal);
+    setLifestyleGoal(canonical);
+    localStorage.setItem("mindful_flow_lifestyle_goal", canonical);
+    setHasSeenGoalSetup(true);
+    localStorage.setItem("balavie_has_seen_goal_setup", "true");
+    if (user) {
+      try {
+        setDoc(
+          doc(db, "users", user.uid, "profile", "settings"),
+          { lifestyleGoal: canonical },
+          { merge: true }
+        );
+      } catch (e) {}
+    }
+  };
+
+  const handleUpdateLifestyleGoal = (goal: LifestyleGoal) => {
+    const canonical = normalizeGoal(goal);
+    setLifestyleGoal(canonical);
+    localStorage.setItem("mindful_flow_lifestyle_goal", canonical);
+    if (user) {
+      try {
+        setDoc(
+          doc(db, "users", user.uid, "profile", "settings"),
+          { lifestyleGoal: canonical },
+          { merge: true }
+        );
+      } catch (e) {}
+    }
+  };
+
+  // Preset eating preferences
   const diets = [
-    { label: "Balanced", value: "Balanced" },
-    { label: "Mediterranean", value: "Mediterranean" },
     { label: "Vegetarian", value: "Vegetarian" },
     { label: "Vegan", value: "Vegan" },
+    { label: "Pescatarian", value: "Pescatarian" },
+    { label: "Non-vegetarian", value: "Non-vegetarian" },
     { label: "Keto", value: "Keto" },
-    { label: "High-Protein", value: "High-Protein" },
   ];
 
   const handleDietClick = (value: string) => {
@@ -1611,40 +1981,170 @@ export default function App() {
   }).toUpperCase();
 
   return (
-    <div className={`min-h-screen transition-colors duration-300 pb-28 overflow-x-hidden ${isDark ? 'dark bg-[#141312] text-[#F5F2EC]' : 'bg-[#F3F6F1] text-[#15241B]'}`}>
+    <div className={`min-h-[100dvh] transition-colors duration-300 pb-[calc(92px+env(safe-area-inset-bottom,0px))] overflow-x-hidden ${isDark ? 'dark bg-[#0D0D0D] text-[#F5F2EC]' : 'bg-[#F3F6F1] text-[#15241B]'}`}>
       
       {/* Absolute Glow Background Accent */}
       <div className={`absolute top-0 inset-x-0 h-64 -z-10 pointer-events-none transition-opacity duration-300 ${isDark ? 'bg-gradient-to-b from-emerald-950/15 via-transparent to-transparent' : 'bg-gradient-to-b from-[#1CA35A]/5 via-transparent to-transparent'}`} />
 
       {/* Main Single Feed Stage */}
-      <main className="w-full max-w-md mx-auto px-4 pt-6 space-y-6">
+      <main className="w-full max-w-[430px] mx-auto px-3 sm:px-3.5 pt-safe space-y-2.5 box-border">
 
-        {/* Header time tracker */}
-        <div className="flex justify-end items-center bg-transparent px-1">
-          <span className="font-mono text-[10px] tracking-wider font-semibold opacity-80">
-            🕒 {currentTime}
-          </span>
-        </div>
+        {/* Header Switcher: Clean History Header on History tab vs Standard Branded Header Card on Balance & Settings */}
+        {activeTab === 'history' ? (
+          <div className="w-full">
+            {/* Top row: 64px, padding 8px 4px, flex items-center justify-between */}
+            <div className="w-full h-[64px] py-2 px-1 flex items-center justify-between">
+              {/* Left: Balavie Logo with classy 'balance life' subtitle */}
+              <div className="flex items-center gap-2.5 max-w-[150px] shrink-0">
+                <BrandMark size={28} />
+                <div className="flex flex-col text-left justify-center">
+                  <div className="flex items-center gap-0.5 leading-none">
+                    <span className={`font-sans text-[20px] font-bold tracking-tight ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                      bala
+                    </span>
+                    <span className="font-sans text-[20px] font-light tracking-tight bg-gradient-to-r from-[#F6C868] to-[#F0913C] bg-clip-text text-transparent font-black">
+                      vie
+                    </span>
+                  </div>
+                  <span className={`text-[8.5px] font-semibold tracking-[0.24em] uppercase font-sans mt-0.5 leading-tight ${
+                    isDark ? 'text-[#A09A90]' : 'text-[#67776B]'
+                  }`}>
+                    balance life
+                  </span>
+                </div>
+              </div>
 
-        {/* Brand Header Card with Balance Ring and gold-gradient Wordmark */}
-        <div className={`border rounded-[22px] p-4.5 flex items-center justify-between shadow-sm transition-all duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-          <div className="flex items-center gap-3">
-            <BrandMark size={34} />
-            <div className="flex flex-col gap-0.5 text-left">
-              <div className="flex items-center gap-0.5 leading-none">
-                <span className={`font-sans text-2xl font-semibold tracking-tight ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
-                  bala
-                </span>
-                <span className="font-sans text-2xl font-light tracking-tight bg-gradient-to-r from-[#F6C868] to-[#F0913C] bg-clip-text text-transparent font-extrabold">
-                  vie
+              {/* Right-side controls (Gap: 8px) */}
+              <div className="flex items-center gap-2 shrink-0">
+                {/* Profile image/control (34px x 34px, rounded-full) */}
+                {user?.photoURL ? (
+                  <img 
+                    src={user.photoURL} 
+                    alt="avatar" 
+                    className="w-[34px] h-[34px] rounded-full object-cover border border-[#1CA35A]/30 shrink-0" 
+                  />
+                ) : user ? (
+                  <div className="w-[34px] h-[34px] rounded-full bg-[#1CA35A] dark:bg-[#3ECF8E] text-white flex items-center justify-center font-display font-extrabold text-xs shrink-0">
+                    {user.displayName?.charAt(0) || "U"}
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setActiveTab('settings')}
+                    title="Profile & Settings"
+                    className={`w-[34px] h-[34px] rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                      isDark ? 'bg-[#1E1C1A] border-[#2C2A27] text-[#8B867E]' : 'bg-white border-[#E4EAE2] text-[#7D8A80]'
+                    }`}
+                  >
+                    <User className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E]" />
+                  </button>
+                )}
+
+                {/* Search button: 38px x 38px, search icon 20px in green */}
+                <button
+                  onClick={() => setIsHistorySearchOpen(true)}
+                  title="Search meals"
+                  aria-label="Search meals"
+                  className={`w-[38px] h-[38px] rounded-xl border flex items-center justify-center cursor-pointer active:scale-[0.96] transition-all shadow-sm ${
+                    isDark 
+                      ? 'bg-[#1E1C1A] border-[#2C2A27] text-[#3ECF8E] hover:border-[#3ECF8E]/40' 
+                      : 'bg-white border-[#E4EAE2] text-[#1CA35A] hover:border-[#1CA35A]/40'
+                  }`}
+                >
+                  <Search className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* History Title: font size 22px, weight 700, line height 28px, margin-top 4px, margin-bottom 10px */}
+            <h1
+              className={`text-left text-[22px] font-bold leading-[28px] mt-1 mb-2.5 ${
+                isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'
+              }`}
+            >
+              History
+            </h1>
+          </div>
+        ) : (
+          /* Combined Branded Header Card with Balavie Logo and Google Sign-in for Balance and Settings */
+          <div className={`w-full h-[72px] min-h-[72px] max-h-[72px] border rounded-[18px] p-[10px_14px] flex items-center justify-between gap-3 shadow-sm transition-all duration-300 box-border ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+            {/* Left: Balavie Logo with classy 'balance life' subtitle */}
+            <div className="flex items-center gap-2.5 max-w-[160px] shrink-0">
+              <BrandMark size={28} />
+              <div className="flex flex-col text-left justify-center">
+                <div className="flex items-center gap-0.5 leading-none">
+                  <span className={`font-sans text-[19px] font-bold tracking-tight ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                    bala
+                  </span>
+                  <span className="font-sans text-[19px] font-light tracking-tight bg-gradient-to-r from-[#F6C868] to-[#F0913C] bg-clip-text text-transparent font-black">
+                    vie
+                  </span>
+                </div>
+                <span className={`text-[8px] font-semibold tracking-[0.24em] uppercase font-sans mt-0.5 leading-tight ${
+                  isDark ? 'text-[#A09A90]' : 'text-[#67776B]'
+                }`}>
+                  balance life
                 </span>
               </div>
-              <span className="font-mono text-[7px] tracking-[4px] sm:tracking-[5px] text-[#8A857B] leading-none uppercase whitespace-nowrap">
-                EAT WELL · LIVE BRIGHT
-              </span>
+            </div>
+
+            {/* Right: Google Sign-in Action or User Profile */}
+            <div className="flex items-center justify-end shrink-0">
+              {user ? (
+                <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {user.photoURL ? (
+                      <img src={user.photoURL} alt="avatar" className="w-[34px] h-[34px] rounded-xl shrink-0 object-cover" />
+                    ) : (
+                      <div className="w-[34px] h-[34px] rounded-xl bg-[#1CA35A] text-white flex items-center justify-center font-display font-extrabold text-xs shrink-0">
+                        {user.displayName?.charAt(0) || "U"}
+                      </div>
+                    )}
+                  </div>
+                  <button 
+                    onClick={handleLogout}
+                    className="w-[34px] h-[34px] border rounded-xl flex items-center justify-center hover:bg-red-500/10 hover:border-red-500/20 text-red-500 bg-transparent cursor-pointer transition-colors shrink-0"
+                    title="Sign Out"
+                    aria-label="Sign Out"
+                  >
+                    <LogOut className="w-[17px] h-[17px]" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={handleLogin}
+                  disabled={isLoggingIn}
+                  className="h-[38px] px-3 bg-[#1CA35A] dark:bg-[#3ECF8E] text-white font-sans text-[12px] font-semibold rounded-[11px] border-0 cursor-pointer active:scale-[0.98] transition-all shadow-sm flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                >
+                  {isLoggingIn ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>Sign in</span>
+                </button>
+              )}
             </div>
           </div>
-        </div>
+        )}
+
+        {/* Global Authentication Error Alert */}
+        {authError && (
+          <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs space-y-1 text-left">
+            <div className="flex items-center justify-between font-bold">
+              <div className="flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>Authentication error</span>
+              </div>
+              <button 
+                onClick={() => setAuthError(null)}
+                className="p-0.5 border-0 bg-transparent text-red-500 hover:text-red-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-[12px] leading-snug">{authError}</p>
+          </div>
+        )}
 
         {/* PWA launcher banner */}
         <AnimatePresence>
@@ -1653,20 +2153,20 @@ export default function App() {
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className={`border rounded-2xl p-4 flex gap-3.5 items-center justify-between shadow-sm ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}
+              className={`border rounded-2xl p-3.5 flex gap-3 items-center justify-between shadow-sm ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}
             >
-              <div className="flex gap-2.5 items-center">
+              <div className="flex gap-2.5 items-center min-w-0">
                 <div className="p-2 bg-[#1CA35A] rounded-xl text-white shrink-0">
                   <Download className="w-4 h-4" />
                 </div>
-                <div className="text-left">
-                  <h4 className="text-xs font-bold font-sans">Install Balavie</h4>
-                  <p className="text-[10px] font-mono opacity-60">Instant offline healthy dashboard</p>
+                <div className="text-left min-w-0">
+                  <h4 className="text-xs font-bold font-sans truncate">Install Balavie</h4>
+                  <p className="text-[10px] font-mono opacity-60 truncate">Instant offline dashboard</p>
                 </div>
               </div>
               <button 
                 onClick={triggerPwaInstallation}
-                className="py-1.5 px-3 bg-[#1CA35A] text-white hover:opacity-90 font-mono text-[10px] font-bold rounded-lg border-0 cursor-pointer"
+                className="py-1.5 px-3 bg-[#1CA35A] text-white hover:opacity-90 font-mono text-[10px] font-bold rounded-lg border-0 cursor-pointer shrink-0"
               >
                 INSTALL
               </button>
@@ -1674,21 +2174,26 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {/* Header Greeting layout (Main Dashboard and History) */}
-        {activeTab !== 'settings' && (
-          <div className="flex justify-between items-start pt-1 px-1">
-            <div className="text-left">
-              <span className={`font-mono text-[10px] uppercase tracking-[1.6px] leading-none block mb-1 ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-                {formattedDay}
-              </span>
-              <h2 className={`font-display text-4xl font-extrabold tracking-tight uppercase leading-none ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
-                {user ? `GO FOR IT, ${user.displayName?.split(" ")[0] || "ATHLETE"}!` : "FUEL YOUR BODY"}
+        {/* Header Greeting layout (Main Dashboard only): 21px 700 greeting, 12px date, 32px streak badge */}
+        {activeTab === 'balance' && (
+          <div className="w-full max-h-[54px] my-1 flex items-center justify-between gap-2">
+            <div className="text-left min-w-0">
+              <h2 className={`font-sans text-[21px] font-bold leading-[25px] tracking-tight truncate ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                {user?.displayName ? `Go for it, ${user.displayName.split(" ")[0]}!` : "Go for it, Athlete!"}
               </h2>
+              <p className={`font-sans text-[12px] leading-[16px] mt-0.5 truncate ${isDark ? "text-[#8B867E]" : "text-[#7D8A80]"}`}>
+                {new Date().toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "short" })}
+              </p>
             </div>
-            {usageStreak > 0 && (
-              <div className="flex items-center gap-1.5 py-1 px-3 rounded-full bg-orange-500/10 border border-orange-500/20 text-[#FF7A1A] dark:text-[#FF9440]">
-                <Flame className="w-3.5 h-3.5 fill-current" />
-                <span className="font-mono text-[10px] font-bold tracking-wider">{usageStreak} DAY STREAK</span>
+            {usageStreak > 0 ? (
+              <div className="h-[32px] px-2.5 rounded-[16px] flex items-center gap-1 bg-[#FF7A1A]/10 dark:bg-[#FF9440]/10 border border-[#FF7A1A]/20 text-[#FF7A1A] dark:text-[#FF9440] text-[11px] font-semibold shrink-0">
+                <Flame className="w-4 h-4 fill-current" />
+                <span>{usageStreak}-day streak</span>
+              </div>
+            ) : (
+              <div className="h-[32px] px-2.5 rounded-[16px] flex items-center gap-1 bg-black/5 dark:bg-white/5 border border-black/10 dark:border-white/10 text-[#8B867E] dark:text-[#7D8A80] text-[11px] font-semibold shrink-0">
+                <Flame className="w-4 h-4 opacity-60" />
+                <span>0-day streak</span>
               </div>
             )}
           </div>
@@ -1696,137 +2201,224 @@ export default function App() {
 
         {/* ==================== SCREEN 1: BALANCE ==================== */}
         {activeTab === 'balance' && (
-          <div className="space-y-6">
+          <div className="space-y-2.5">
             
-            {/* SVG Activity Ring Centerpiece */}
-            <BalanceRing 
-              todayCalories={todayCalories}
-              todayProtein={todayProtein}
-              todayCarbs={todayCarbs}
-              todayFat={todayFat}
-              todayFiber={todayFiber}
-              bodyWeight={bodyWeight}
-              bodyHeight={bodyHeight}
-              lifestyle={lifestyle}
+            {/* 1. Hero Balance Score (Dominant Visual Weight, Tappable to View Sheet) */}
+            <BalanceScoreHero 
+              finalScore={scoreDetails.finalScore}
+              hasLogged={scoreDetails.hasLogged}
+              onOpenExplanation={() => setIsScoreDetailOpen(true)}
               isDark={isDark}
             />
 
-            {/* Macro percentages bars card */}
-            <MacroBars 
-              todayProtein={todayProtein}
-              todayCarbs={todayCarbs}
-              todayFat={todayFat}
-              todayFiber={todayFiber}
-              bodyWeight={bodyWeight}
-              bodyHeight={bodyHeight}
-              lifestyle={lifestyle}
+            {/* 2. 'Worth a look' Section & Paired Recommendations (Conditional, Max 2 Flags) */}
+            <WorthALookSection 
+              flags={worthALookFlags}
+              hasLogged={scoreDetails.hasLogged}
               isDark={isDark}
             />
 
-            {/* Meal Logger Form Card */}
-            <div className={`border rounded-[20px] p-5 shadow-sm space-y-4 text-left transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-[#1CA35A] dark:bg-[#3ECF8E]" />
-                <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-                  LOG MEAL INSTANTLY
-                </span>
-              </div>
+            {/* 3. Log a Meal Card */}
+            <div className={`w-full rounded-[18px] border p-3 shadow-sm text-left transition-colors duration-300 box-border ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+              <h3 className={`text-[16px] font-semibold leading-[20px] mb-2 ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                Log a meal
+              </h3>
 
-              <div className="space-y-3">
-                <textarea
-                  value={textInput}
-                  onChange={(e) => setTextInput(e.target.value)}
-                  placeholder="Describe your meal (e.g., Grilled salmon with 1 avocado, half cup brown rice and fresh spinach salad...)"
-                  rows={3}
-                  className={`w-full p-3 border rounded-xl text-sm focus:outline-none focus:ring-1 transition-colors ${
-                    isDark 
-                      ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC] placeholder-[#7A766E] focus:ring-[#FF9440] focus:border-[#FF9440]' 
-                      : 'bg-[#F3F6F1] border-[#E4EAE2] text-[#15241B] placeholder-[#8B978D] focus:ring-[#FF7A1A] focus:border-[#FF7A1A]'
-                  }`}
-                />
+              <div className="space-y-2">
+                {isRecordingVoice ? (
+                  /* Active recording UI */
+                  <div className={`w-full h-[60px] min-h-[60px] max-h-[60px] px-3.5 rounded-[11px] border border-[#FF7A1A] dark:border-[#FF9440] flex items-center justify-between box-border transition-all ${
+                    isDark ? 'bg-[#0D0D0D]' : 'bg-[#F3F6F1]'
+                  }`}>
+                    {/* Left: Red recording dot + animated waveform */}
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                      <div className="flex items-center gap-1 h-6">
+                        {[0, 1, 2, 3, 4].map((i) => (
+                          <motion.span
+                            key={i}
+                            className="w-[3px] bg-[#FF7A1A] dark:bg-[#FF9440] rounded-full"
+                            animate={{
+                              height: ["6px", "22px", "10px", "24px", "8px"],
+                            }}
+                            transition={{
+                              duration: 0.8 + (i % 3) * 0.2,
+                              repeat: Infinity,
+                              repeatType: "mirror",
+                              ease: "easeInOut",
+                              delay: i * 0.12,
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Center: Elapsed timer (m:ss) */}
+                    <div className="flex-1 text-center px-2 min-w-0">
+                      <div className="flex flex-col items-center justify-center overflow-hidden">
+                        <span className="font-mono text-[13px] font-semibold text-[#15241B] dark:text-[#F5F2EC] leading-tight">
+                          {Math.floor(recordingSeconds / 60)}:{(recordingSeconds % 60).toString().padStart(2, '0')}
+                        </span>
+                        <span className="text-[10px] text-[#FF7A1A] dark:text-[#FF9440] font-medium tracking-wide uppercase mt-0.5">
+                          Listening…
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Right: Stop button (filled square icon) */}
+                    <div className="flex items-center">
+                      <button
+                        type="button"
+                        onClick={handleStopVoiceRecording}
+                        aria-label="Stop recording"
+                        title="Stop recording"
+                        className="w-[32px] h-[32px] rounded-lg bg-[#FF7A1A] dark:bg-[#FF9440] text-white flex items-center justify-center cursor-pointer border-0 shadow-sm active:scale-95 transition-all"
+                      >
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  /* Standard text field with mic icon */
+                  <div className="relative w-full h-[60px]">
+                    <textarea
+                      value={textInput}
+                      onChange={(e) => {
+                        setTextInput(e.target.value);
+                        if (voiceError) setVoiceError(null);
+                      }}
+                      placeholder="Describe what you ate, or tap the mic"
+                      rows={2}
+                      className={`w-full h-[60px] min-h-[60px] max-h-[60px] pt-[10px] pb-[10px] pl-[12px] pr-[38px] border rounded-[11px] text-[13px] leading-[18px] focus:outline-none focus:ring-1 transition-colors resize-none box-border ${
+                        isDark 
+                          ? 'bg-[#0D0D0D] border-[#2C2A27] text-[#F5F2EC] placeholder-[#7A766E] focus:ring-[#3ECF8E] focus:border-transparent' 
+                          : 'bg-[#F3F6F1] border-[#E4EAE2] text-[#15241B] placeholder-[#8B978D] focus:ring-[#1CA35A] focus:border-transparent'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleStartVoiceRecording}
+                      aria-label="Record voice description"
+                      title="Tap to speak"
+                      className={`absolute right-[10px] top-1/2 -translate-y-1/2 w-[28px] h-[28px] rounded-full flex items-center justify-center transition-all cursor-pointer border-0 ${
+                        isDark
+                          ? 'bg-[#1E1C1A] text-[#A8A49C] hover:text-[#3ECF8E] hover:bg-[#2C2A27]'
+                          : 'bg-[#E4EAE2] text-[#5D6B60] hover:text-[#1CA35A] hover:bg-[#D5DED3]'
+                      }`}
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Inline voice error note */}
+                {voiceError && (
+                  <p className={`text-[12px] leading-[16px] transition-opacity ${
+                    isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'
+                  }`}>
+                    {voiceError}
+                  </p>
+                )}
 
                 {/* Uploaded photo strip */}
                 {imageInput && (
-                  <div className="flex items-center gap-3 p-2 rounded-xl bg-orange-500/5 border border-orange-500/10">
-                    <img src={imageInput} alt="preview" className="w-10 h-10 object-cover rounded-lg shrink-0" />
+                  <div className="flex items-center gap-2.5 p-2 rounded-[11px] bg-orange-500/10 border border-orange-500/20 overflow-hidden">
+                    <div className="w-9 h-9 rounded-[8px] overflow-hidden shrink-0 border border-orange-500/20 bg-black/10 relative">
+                      <img 
+                        src={imageInput} 
+                        alt="Meal preview" 
+                        className="w-full h-full object-cover" 
+                        onError={(e) => {
+                          (e.target as HTMLElement).style.display = 'none';
+                        }}
+                      />
+                    </div>
                     <div className="flex-1 min-w-0 text-left">
-                      <p className="text-[10.5px] font-mono truncate font-bold uppercase text-[#FF7A1A] dark:text-[#FF9440]">
-                        📸 MEAL PHOTO LOADED
+                      <p className="text-[11px] truncate font-semibold text-[#FF7A1A] dark:text-[#FF9440] flex items-center gap-1">
+                        <span>Meal photo attached</span>
                       </p>
-                      <p className="text-[9.5px] opacity-60 font-mono">Ready to balance</p>
+                      <p className="text-[10px] opacity-75 truncate">Will be saved and analyzed with your meal</p>
                     </div>
                     <button 
                       onClick={removeCapturedImage}
-                      className="p-1 rounded-full text-red-500 hover:bg-red-500/10 border-0 bg-transparent cursor-pointer"
+                      className="p-1 rounded-full text-red-500 hover:bg-red-500/10 border-0 bg-transparent cursor-pointer active:scale-95 transition-all"
+                      title="Remove photo"
+                      aria-label="Remove photo"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
                 )}
 
-                {/* Action buttons rows */}
-                <div className="space-y-2">
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => cameraInputRef.current?.click()}
-                      className={`flex-1 flex items-center justify-center gap-2 py-3 border rounded-xl text-xs font-bold transition-all cursor-pointer bg-transparent ${
-                        isDark 
-                          ? 'border-[#2C2A27] text-[#A8A49C] hover:bg-[#2C2A27]' 
-                          : 'border-[#E4EAE2] text-[#5D6B60] hover:bg-[#F3F6F1]'
-                      }`}
-                    >
-                      <Camera className="w-4 h-4 text-[#FF7A1A] dark:text-[#FF9440]" />
-                      <span>LIVE CAMERA</span>
-                    </button>
-                    <input
-                      type="file"
-                      ref={cameraInputRef}
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handlePhotoUpload}
-                      className="hidden"
-                    />
-
-                    <button
-                      onClick={() => fileInputRef.current?.click()}
-                      className={`flex-1 flex items-center justify-center gap-2 py-3 border rounded-xl text-xs font-bold transition-all cursor-pointer bg-transparent ${
-                        isDark 
-                          ? 'border-[#2C2A27] text-[#A8A49C] hover:bg-[#2C2A27]' 
-                          : 'border-[#E4EAE2] text-[#5D6B60] hover:bg-[#F3F6F1]'
-                      }`}
-                    >
-                      <ImageIcon className="w-4 h-4 opacity-70" />
-                      <span>GALLERY</span>
-                    </button>
-                    <input
-                      type="file"
-                      ref={fileInputRef}
-                      accept="image/*"
-                      onChange={handlePhotoUpload}
-                      className="hidden"
-                    />
-                  </div>
-
+                {/* Camera / Gallery Row: 2 Equal Columns (50% each), height 44px */}
+                <div className="grid grid-cols-2 gap-2 h-[44px]">
+                  {/* Camera Button */}
                   <button
-                    onClick={() => submitAnalyzeMeal()}
-                    disabled={isLoading}
-                    className={`w-full flex items-center justify-center gap-2 py-3 text-white font-display font-extrabold uppercase tracking-wider text-xs rounded-xl cursor-pointer transition-all border-0 ${
-                      isLoading ? 'bg-orange-500/50 cursor-not-allowed' : 'bg-[#FF7A1A] dark:bg-[#FF9440] hover:opacity-95 shadow-[0_4px_14px_rgba(255,122,26,0.35)]'
+                    onClick={() => cameraInputRef.current?.click()}
+                    aria-label="Open Camera"
+                    className={`h-[44px] px-2 rounded-[11px] border text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer bg-transparent transition-all active:scale-[0.98] ${
+                      isDark 
+                        ? 'border-[#2C2A27] text-[#A8A49C] hover:bg-[#2C2A27]' 
+                        : 'border-[#E4EAE2] text-[#5D6B60] hover:bg-[#F3F6F1]'
                     }`}
                   >
-                    {isLoading ? (
-                      <>
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>BALANCING...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>ANALYZE & BALANCE</span>
-                      </>
-                    )}
+                    <Camera className="w-[17px] h-[17px] text-[#FF7A1A] dark:text-[#FF9440]" />
+                    <span>Camera</span>
                   </button>
+                  <input
+                    type="file"
+                    ref={cameraInputRef}
+                    accept="image/jpeg,image/jpg,image/png,image/webp,image/*"
+                    capture="environment"
+                    onChange={handlePhotoUpload}
+                    className="hidden"
+                  />
+
+                  {/* Gallery Button */}
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    aria-label="Open Gallery"
+                    className={`h-[44px] px-2 rounded-[11px] border text-[13px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer bg-transparent transition-all active:scale-[0.98] ${
+                      isDark 
+                        ? 'border-[#2C2A27] text-[#A8A49C] hover:bg-[#2C2A27]' 
+                        : 'border-[#E4EAE2] text-[#5D6B60] hover:bg-[#F3F6F1]'
+                    }`}
+                  >
+                    <ImageIcon className="w-[17px] h-[17px] opacity-70" />
+                    <span>Gallery</span>
+                  </button>
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    accept="image/jpeg,image/jpg,image/png,image/webp,image/*"
+                    onChange={handlePhotoUpload}
+                    className="hidden"
+                  />
                 </div>
+
+                {/* Analyse Meal Button: Separate Row Beneath Camera/Gallery, height 44px */}
+                <button
+                  onClick={() => submitAnalyzeMeal()}
+                  disabled={isLoading || (!textInput.trim() && !imageInput)}
+                  aria-label="Analyse meal"
+                  className={`w-full h-[44px] mt-2 rounded-[11px] text-white font-sans font-semibold text-[13px] flex items-center justify-center gap-1.5 cursor-pointer transition-all border-0 shadow-sm active:scale-[0.98] ${
+                    isLoading || (!textInput.trim() && !imageInput)
+                      ? 'bg-[#FF7A1A]/30 dark:bg-[#FF9440]/30 text-white/70 cursor-not-allowed'
+                      : 'bg-[#FF7A1A] dark:bg-[#FF9440] hover:opacity-95 shadow-[0_4px_14px_rgba(255,122,26,0.25)]'
+                  }`}
+                >
+                  {isLoading ? (
+                    <>
+                      <RefreshCw className="w-[17px] h-[17px] animate-spin" />
+                      <span>Analysing…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-[17px] h-[17px]" />
+                      <span>Analyse meal</span>
+                    </>
+                  )}
+                </button>
               </div>
 
               {/* Stage 2 Clarification dialog */}
@@ -1836,20 +2428,20 @@ export default function App() {
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: "auto" }}
                     exit={{ opacity: 0, height: 0 }}
-                    className="border-t pt-4 mt-3 space-y-3"
+                    className="border-t pt-3 mt-3 space-y-2.5"
                   >
-                    <div className="p-3.5 rounded-xl border border-orange-500/20 bg-orange-500/5 space-y-2">
+                    <div className="p-3 rounded-xl border border-orange-500/20 bg-orange-500/5 space-y-2">
                       <div className="flex items-center gap-2 text-[#FF7A1A] dark:text-[#FF9440]">
                         <Info className="w-4 h-4" />
-                        <span className="text-[10px] font-mono font-bold uppercase tracking-wider">
-                          CLARIFICATION NEEDED FOR CALIBRATING TARGETS
+                        <span className="text-[12px] font-semibold">
+                          Clarification needed for calibrating your ideal range
                         </span>
                       </div>
                       
-                      <div className="space-y-3">
+                      <div className="space-y-2.5">
                         {currentAnalysis.clarificationQuestions?.map((q, idx) => (
                           <div key={idx} className="space-y-1">
-                            <label className="text-[10.5px] font-medium leading-normal block">
+                            <label className="text-[11px] font-medium leading-normal block">
                               {q}
                             </label>
                             <input
@@ -1857,7 +2449,7 @@ export default function App() {
                               value={clarificationAnswers[q] || ""}
                               onChange={(e) => handleClarificationChange(q, e.target.value)}
                               placeholder="Describe briefly (e.g. 1 medium chicken breast, skinless)"
-                              className={`w-full p-2.5 border rounded-lg text-xs focus:outline-none ${
+                              className={`w-full p-2 border rounded-lg text-xs focus:outline-none ${
                                 isDark 
                                   ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC] focus:ring-1 focus:ring-[#FF9440]' 
                                   : 'bg-[#F3F6F1] border-[#E4EAE2] text-[#15241B] focus:ring-1 focus:ring-[#FF7A1A]'
@@ -1867,24 +2459,24 @@ export default function App() {
                         ))}
                       </div>
 
-                      <div className="pt-2 flex gap-2">
+                      <div className="pt-1.5 flex gap-2">
                         <button
                           onClick={() => {
                             setCurrentAnalysis(null);
                             setClarificationAnswers({});
                           }}
-                          className={`flex-1 py-2 rounded-lg text-[10px] font-bold tracking-wider font-mono uppercase bg-transparent border cursor-pointer ${
+                          className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold bg-transparent border cursor-pointer ${
                             isDark ? 'border-[#2C2A27] text-[#7A766E]' : 'border-[#E4EAE2] text-[#8B978D]'
                           }`}
                         >
-                          RESET
+                          Reset
                         </button>
                         <button
                           onClick={submitClarificationFeedback}
                           disabled={isLoading}
-                          className="flex-1 py-2 bg-[#FF7A1A] dark:bg-[#FF9440] hover:opacity-95 text-white font-mono text-[10px] font-extrabold tracking-wider uppercase rounded-lg border-0 cursor-pointer"
+                          className="flex-1 py-1.5 bg-[#FF7A1A] dark:bg-[#FF9440] hover:opacity-95 text-white text-[11px] font-bold rounded-lg border-0 cursor-pointer"
                         >
-                          SUBMIT ANSWER
+                          Submit answer
                         </button>
                       </div>
                     </div>
@@ -1892,46 +2484,80 @@ export default function App() {
                 )}
               </AnimatePresence>
 
-              {/* Error strip */}
+              {/* Error or Informational Setup notice */}
               {errorMessage && (
-                <div className="flex items-start gap-2.5 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <p className="leading-tight text-left">{errorMessage}</p>
-                </div>
+                (errorMessage.toLowerCase().includes("api key") || errorMessage.toLowerCase().includes("gemini")) ? (
+                  <div className={`flex items-center justify-between gap-3 p-3 rounded-[14px] border text-xs mt-2.5 transition-colors ${
+                    isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'
+                  }`}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-7 h-7 rounded-[9px] bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] flex items-center justify-center shrink-0">
+                        <Key className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0 text-left">
+                        <p className={`font-semibold text-[12px] leading-tight ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                          Connect your Gemini key
+                        </p>
+                        <p className={`text-[11px] truncate mt-0.5 ${isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'}`}>
+                          Free key required · Takes about a minute
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setErrorMessage(null);
+                        setActiveTab('settings');
+                        setTimeout(() => {
+                          document.getElementById('ai-connection-section')?.scrollIntoView({ behavior: 'smooth' });
+                        }, 150);
+                      }}
+                      className="px-3 py-1.5 rounded-[9px] text-[12px] font-semibold bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-90 border-0 cursor-pointer shrink-0 transition-opacity"
+                    >
+                      Connect
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-2.5 p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs mt-2.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <p className="leading-tight text-left">{errorMessage}</p>
+                  </div>
+                )
               )}
             </div>
 
-            {/* Activity Feed Title */}
-            <div className="flex justify-between items-center px-1">
-              <h3 className="font-display text-xl font-extrabold uppercase tracking-tight">
-                TODAY'S ACTIVITY FEED
+            {/* 4. Today’s Meals Section Header: 16px font-semibold title, 11px count */}
+            <div className="flex justify-between items-center h-[28px] mt-0 mb-1.5 px-0.5">
+              <h3 className={`text-[16px] font-semibold leading-tight ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                Today’s meals
               </h3>
-              <span className={`font-mono text-[10px] ${isDark ? "text-[#7A766E]" : "text-[#8B978D]"}`}>
-                {todayLogs.length} MEALS RECORDED
+              <span className={`text-[11px] ${isDark ? "text-[#8B867E]" : "text-[#7D8A80]"}`}>
+                {todayLogs.length} {todayLogs.length === 1 ? "meal" : "meals"}
               </span>
             </div>
 
-            {/* List of today logs */}
+            {/* List of today's meals or compact empty state */}
             {todayLogs.length === 0 ? (
-              <div className={`border rounded-[20px] p-8 text-center transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A]/45 border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-                <Leaf className="w-8 h-8 mx-auto text-[#1CA35A] dark:text-[#3ECF8E] opacity-40 mb-2.5" />
-                <h4 className="text-sm font-bold">READY FOR AN AMAZING MEAL?</h4>
-                <p className={`text-[11px] max-w-xs mx-auto mt-1 ${isDark ? "text-[#7A766E]" : "text-[#8B978D]"}`}>
-                  Log what you are eating to calculate your athletic Balance Score and unlock training notes!
+              <div className={`min-h-[88px] p-3.5 rounded-[16px] border text-center flex flex-col items-center justify-center transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A]/45 border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+                <h4 className={`text-[14px] font-semibold ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                  No meals logged today.
+                </h4>
+                <p className={`text-[12px] mt-0.5 ${isDark ? "text-[#8B867E]" : "text-[#7D8A80]"}`}>
+                  Describe a meal or add a photo to get started.
                 </p>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-2">
                 {todayLogs.map((log) => (
-                  <MealCard
+                  <BalanceMealCard
                     key={log.id}
                     log={log}
                     onDelete={deleteHistoryLog}
                     onEdit={startEditingLog}
-                    onCheer={handleCheer}
                     onShare={setSharingLog}
-                    cheersCount={cheers[log.id] || 0}
                     isDark={isDark}
+                    flags={worthALookFlags}
+                    targets={computedTargets}
                   />
                 ))}
               </div>
@@ -1941,386 +2567,111 @@ export default function App() {
 
         {/* ==================== SCREEN 2: HISTORY ==================== */}
         {activeTab === 'history' && (
-          <div className="space-y-6">
-            
-            {/* 7-day Calorie bar chart */}
-            <CalorieChart pastLogs={pastLogs} isDark={isDark} />
+          <div className="space-y-2.5">
+            {/* 1. Date Navigator */}
+            <HistoryDateNavigator
+              selectedDate={selectedHistoryDate}
+              onSelectDate={setSelectedHistoryDate}
+              isDark={isDark}
+            />
 
-            {/* Quick stats grid */}
-            <div className={`border rounded-[20px] p-5 shadow-sm grid grid-cols-3 gap-2 text-center transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div>
-                <span className={`text-[8.5px] font-mono tracking-wider uppercase block ${isDark ? 'text-[#7A766E]' : 'text-[#8B978D]'}`}>
-                  AVG SCORE
-                </span>
-                <span className="text-xl font-extrabold font-display leading-tight block mt-1">
-                  {pastLogs.length > 0 
-                    ? Math.round(pastLogs.reduce((acc, log) => {
-                        const p = log.protein || 0;
-                        const c = log.carbs || 0;
-                        const f = log.fat || 0;
-                        const b = log.fiber !== undefined ? log.fiber : Math.round(c * 0.1);
-                        const total = p + c + f;
-                        if (total === 0) return acc;
-                        const pS = Math.max(0, 100 - Math.abs(p/total - 0.25) * 200);
-                        const cS = Math.max(0, 100 - Math.abs(c/total - 0.45) * 200);
-                        const fS = Math.max(0, 100 - Math.abs(f/total - 0.30) * 200);
-                        return acc + Math.round((pS + cS + fS) / 3) + Math.min(30, b * 10);
-                      }, 0) / pastLogs.length)
-                    : 0} pts
-                </span>
-              </div>
-              <div className={`border-x ${isDark ? "border-[#2C2A27]" : "border-[#E4EAE2]"}`}>
-                <span className={`text-[8.5px] font-mono tracking-wider uppercase block ${isDark ? 'text-[#7A766E]' : 'text-[#8B978D]'}`}>
-                  DAYS TRACKED
-                </span>
-                <span className="text-xl font-extrabold font-display leading-tight block mt-1">
-                  {daysTrackedCount} DAYS
-                </span>
-              </div>
-              <div>
-                <span className={`text-[8.5px] font-mono tracking-wider uppercase block ${isDark ? 'text-[#7A766E]' : 'text-[#8B978D]'}`}>
-                  MEALS RECORDED
-                </span>
-                <span className="text-xl font-extrabold font-display leading-tight block mt-1">
-                  {pastLogs.length} LOGS
-                </span>
-              </div>
-            </div>
+            {/* 2. Daily Nutrition Summary (2x2 grid for macros, slim row for calories) */}
+            <HistoryDailySummary
+              protein={selectedHistoryProtein}
+              fiber={selectedHistoryFiber}
+              carbs={selectedHistoryCarbs}
+              fat={selectedHistoryFat}
+              calories={selectedHistoryCalories}
+              targets={computedTargets}
+              isDark={isDark}
+            />
 
-            {/* Milestones Card */}
-            <div className="rounded-[20px] p-5 text-left bg-gradient-to-r from-[#1CA35A] to-[#128043] text-white space-y-2 shadow-sm">
-              <div className="flex items-center gap-1.5">
-                <Leaf className="w-4 h-4 text-white fill-current" />
-                <span className="font-mono text-[9px] font-extrabold tracking-[1.6px]">🏅 WEEKLY ATHLETIC TRIBUTE</span>
-              </div>
-              <h4 className="text-sm font-extrabold">FIBER BASELINE SURPASSED</h4>
-              <p className="text-[11.5px] leading-relaxed opacity-90 font-medium">
-                You logged {daysTrackedCount >= 3 ? "3+" : "your first"} metabolic fiber targets this week. This supports gut speed and lowers athletic energy recovery friction!
-              </p>
-            </div>
+            {/* 3. Meals List for Selected Date */}
+            <HistoryMealsCard
+              meals={selectedHistoryDayLogs}
+              onSelectMeal={(meal) => setSelectedMealForDetail(meal)}
+              isDark={isDark}
+            />
 
-            {/* Search filter input */}
-            <div className="space-y-3">
-              <div className="relative">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search meal logs..."
-                  className={`w-full p-3 pl-10 pr-10 border rounded-xl text-sm focus:outline-none ${
-                    isDark 
-                      ? 'bg-[#1E1C1A] border-[#2C2A27] text-[#F5F2EC] placeholder-[#7A766E] focus:ring-1 focus:ring-[#FF9440]' 
-                      : 'bg-white border-[#E4EAE2] text-[#15241B] placeholder-[#8B978D] focus:ring-1 focus:ring-[#FF7A1A]'
-                  }`}
-                />
-                <span className="absolute left-3.5 top-3.5 opacity-50 text-xs font-mono">
-                  🔍
-                </span>
-                {searchQuery && (
-                  <button 
-                    onClick={() => setSearchQuery("")} 
-                    className="absolute right-3.5 top-3 text-[#8B978D] hover:text-red-500 bg-transparent border-0 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-
-              {/* List of past filtered logs */}
-              {filteredLogs.length === 0 ? (
-                <div className={`border rounded-[20px] p-8 text-center transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-                  <h4 className="text-sm font-bold">NO MATCHING MEALS FOUND</h4>
-                  <p className={`text-[11px] mt-1 ${isDark ? "text-[#7A766E]" : "text-[#8B978D]"}`}>
-                    Try refining your search keyword to locate historic balanced meals.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center text-[10px] font-mono font-bold uppercase tracking-wider px-1">
-                    <span className={isDark ? "text-[#7A766E]" : "text-[#8B978D]"}>
-                      LOG HISTORY ({filteredLogs.length})
-                    </span>
-                    {filteredLogs.length > 3 && (
-                      <span className="text-[#1CA35A] dark:text-[#3ECF8E] opacity-90">
-                        Scroll inside box ↓
-                      </span>
-                    )}
-                  </div>
-                  <div className="max-h-[540px] overflow-y-auto pr-1 space-y-4 rounded-xl custom-scrollbar">
-                  {filteredLogs.map((log) => {
-                    if (editingLogId === log.id) {
-                      return (
-                        <div 
-                          key={log.id} 
-                          className={`border rounded-[20px] p-5 shadow-sm text-left space-y-4 transition-colors duration-300 ${
-                            isDark ? 'bg-[#1E1C1A] border-[#FF9440]/30' : 'bg-white border-[#FF7A1A]/30'
-                          }`}
-                        >
-                          <div className="flex justify-between items-center border-b pb-2 border-dashed">
-                            <span className="text-[10px] font-bold font-mono tracking-wider text-[#FF7A1A] dark:text-[#FF9440] uppercase">
-                              ✏️ EDIT MEAL RECORD
-                            </span>
-                            <button 
-                              onClick={() => setEditingLogId(null)}
-                              className="text-[10px] text-red-500 font-mono uppercase bg-transparent border-0 cursor-pointer font-bold"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-
-                          <div className="space-y-3.5 text-xs">
-                            <div className="space-y-1">
-                              <label className="text-[9px] font-mono tracking-wider font-bold block">MEAL NAME</label>
-                              <input 
-                                type="text"
-                                value={editName} 
-                                onChange={e => setEditName(e.target.value)} 
-                                className={`w-full p-2.5 border rounded-lg text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC]' : 'bg-[#F3F6F1] border-[#E4EAE2]'}`}
-                              />
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="space-y-1">
-                                <label className="text-[9px] font-mono tracking-wider font-bold block">DATE</label>
-                                <input 
-                                  type="date" 
-                                  value={tempEditDate} 
-                                  onChange={e => setTempEditDate(e.target.value)} 
-                                  className={`w-full p-2.5 border rounded-lg text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                              <div className="space-y-1">
-                                <label className="text-[9px] font-mono tracking-wider font-bold block">TIME</label>
-                                <input 
-                                  type="time" 
-                                  value={tempEditTime} 
-                                  onChange={e => setTempEditTime(e.target.value)} 
-                                  className={`w-full p-2.5 border rounded-lg text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-5 gap-1.5 text-center font-mono text-[10px]">
-                              <div>
-                                <label className="block mb-0.5 opacity-60">KCAL</label>
-                                <input 
-                                  type="number" 
-                                  value={editCalories} 
-                                  onChange={e => setEditCalories(Number(e.target.value))} 
-                                  className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                              <div>
-                                <label className="block mb-0.5 opacity-60">PROT(g)</label>
-                                <input 
-                                  type="number" 
-                                  value={editProtein} 
-                                  onChange={e => setEditProtein(Number(e.target.value))} 
-                                  className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                              <div>
-                                <label className="block mb-0.5 opacity-60">CARB(g)</label>
-                                <input 
-                                  type="number" 
-                                  value={editCarbs} 
-                                  onChange={e => setEditCarbs(Number(e.target.value))} 
-                                  className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                              <div>
-                                <label className="block mb-0.5 opacity-60">FAT(g)</label>
-                                <input 
-                                  type="number" 
-                                  value={editFat} 
-                                  onChange={e => setEditFat(Number(e.target.value))} 
-                                  className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                              <div>
-                                <label className="block mb-0.5 opacity-60">FIB(g)</label>
-                                <input 
-                                  type="number" 
-                                  value={editFiber} 
-                                  onChange={e => setEditFiber(Number(e.target.value))} 
-                                  className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F3F6F1]'}`}
-                                />
-                              </div>
-                            </div>
-
-                            <button 
-                              onClick={saveEditedLog}
-                              className="w-full py-3 bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-95 font-mono text-xs font-bold rounded-xl cursor-pointer border-0 active:scale-95 transition-all flex items-center justify-center gap-1.5"
-                            >
-                              <Save className="w-4 h-4" />
-                              <span>SAVE EDITED METRICS</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <MealCard
-                        key={log.id}
-                        log={log}
-                        onDelete={deleteHistoryLog}
-                        onEdit={startEditingLog}
-                        onCheer={handleCheer}
-                        onShare={setSharingLog}
-                        cheersCount={cheers[log.id] || 0}
-                        isDark={isDark}
-                      />
-                    );
-                  })}
-                  </div>
-                </div>
-              )}
-            </div>
+            {/* 4. 7-Day Calorie Trend Chart */}
+            <HistoryCalorieTrend
+              pastLogs={pastLogs}
+              selectedDate={selectedHistoryDate}
+              onSelectDate={setSelectedHistoryDate}
+              targetCalories={computedTargets.calories}
+              isDark={isDark}
+            />
           </div>
         )}
 
         {/* ==================== SCREEN 3: SETTINGS ==================== */}
         {activeTab === 'settings' && (
-          <div className="space-y-6">
+          <div className="space-y-2.5">
             
-            {/* User Profile Card */}
-            <div className={`border rounded-[20px] p-5 shadow-sm text-left transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              {user ? (
-                <div className="flex justify-between items-center gap-4">
-                  <div className="flex items-center gap-3">
-                    {user.photoURL ? (
-                      <img src={user.photoURL} alt="avatar" className="w-12 h-12 rounded-xl" />
-                    ) : (
-                      <div className="w-12 h-12 rounded-xl bg-[#1CA35A] text-white flex items-center justify-center font-display font-extrabold text-xl">
-                        {user.displayName?.charAt(0) || "U"}
-                      </div>
-                    )}
-                    <div>
-                      <h4 className="text-sm font-extrabold leading-tight">
-                        {user.displayName || "Supporter Athlete"}
-                      </h4>
-                      <p className={`text-[10px] font-mono leading-none mt-1 ${isDark ? 'text-[#7A766E]' : 'text-[#8B978D]'}`}>
-                        {user.email || "supporter@balavie.org"}
-                      </p>
-                    </div>
-                  </div>
-                  <button 
-                    onClick={handleLogout}
-                    className="p-2 border rounded-xl hover:bg-red-500/10 hover:border-red-500/20 text-red-500 bg-transparent cursor-pointer transition-colors"
-                    title="Sign Out"
-                  >
-                    <LogOut className="w-4 h-4" />
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <h4 className="text-sm font-extrabold uppercase">SYNC YOUR BALANCES ONLINE</h4>
-                  <p className={`text-[11px] leading-relaxed ${isDark ? 'text-[#7A766E]' : 'text-[#8B978D]'}`}>
-                    Create an account to synchronize daily streaks, customized macros, and metabolic reports safely across multiple devices.
-                  </p>
-
-                  {authError && (
-                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 text-xs space-y-1 text-left">
-                      <div className="flex items-center justify-between font-bold">
-                        <div className="flex items-center gap-1.5">
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                          <span>AUTHENTICATION ERROR</span>
-                        </div>
-                        <button
-                          onClick={() => setAuthError(null)}
-                          className="p-0.5 border-0 bg-transparent text-red-500 hover:text-red-700 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <p className="text-[11px] leading-snug">{authError}</p>
-                    </div>
-                  )}
-
-                  <div className="space-y-2 pt-1">
-                    <button
-                      onClick={() => handleLogin(false)}
-                      disabled={isLoggingIn}
-                      className="w-full flex items-center justify-center gap-2 py-3 bg-[#1CA35A] dark:bg-[#3ECF8E] text-white font-sans text-xs font-bold rounded-xl border-0 cursor-pointer active:scale-95 transition-all shadow-sm disabled:opacity-50"
-                    >
-                      {isLoggingIn ? (
-                        <RefreshCw className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <LogIn className="w-4 h-4" />
-                      )}
-                      <span>{isLoggingIn ? "SIGNING IN..." : "SIGN IN WITH GOOGLE"}</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleLogin(true)}
-                      disabled={isLoggingIn}
-                      className={`w-full text-center py-1.5 text-[10.5px] font-mono underline bg-transparent border-0 cursor-pointer ${
-                        isDark ? 'text-[#A8A49C] hover:text-white' : 'text-[#5D6B60] hover:text-black'
-                      }`}
-                    >
-                      Trouble signing in? Try redirect sign-in
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Fused User Personalization Section */}
-            <div className={`border rounded-[20px] p-5 shadow-sm text-left space-y-5 transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex items-center gap-2">
-                <Settings className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E]" />
-                <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-                  USER PERSONALIZATION
+            {/* Main Nutrition Settings ("Your nutrition plan") */}
+            <div className={`border rounded-[18px] p-3 shadow-sm text-left transition-colors duration-300 box-border ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+              {/* Header */}
+              <div className="flex items-center gap-2 mb-3">
+                <User className="w-5 h-5 text-[#1CA35A] dark:text-[#3ECF8E]" />
+                <span className={`text-[17px] font-semibold ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                  Your lifestyle plan
                 </span>
               </div>
 
-              {/* Side-by-side Weight and Height Steppers */}
-              <div className="grid grid-cols-2 gap-3">
-                {/* Body weight stepper */}
-                <div className="space-y-1.5">
-                  <span className={`text-[8px] font-mono tracking-wider font-bold block ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
-                    METRIC WEIGHT
+              {/* Weight and Height in 2 equal columns */}
+              <div className="grid grid-cols-2 gap-2">
+                {/* Weight stepper */}
+                <div>
+                  <span className={`text-[12px] font-medium block mb-1 ${isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'}`}>
+                    Weight
                   </span>
-                  
-                  <div className="flex items-center justify-between gap-1 py-1 px-2 rounded-xl border border-[#2C2A27]/10 dark:border-[#2C2A27]/40 bg-[#2C2A27]/5">
+                  <div className={`h-[50px] flex items-center justify-between px-1.5 rounded-[11px] border ${
+                    isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'
+                  }`}>
                     <button 
                       onClick={() => handleWeightChange(bodyWeight - 1)}
-                      className="w-7 h-7 rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-sm font-extrabold flex items-center justify-center transition-colors"
+                      className="w-[38px] h-[38px] min-h-[38px] rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-[18px] font-bold flex items-center justify-center transition-colors select-none"
                     >
                       −
                     </button>
-                    <span className="font-display text-base font-extrabold tracking-tight">
-                      {bodyWeight}<span className="text-[9px] font-mono font-bold opacity-60 ml-0.5">KG</span>
-                    </span>
+                    <div className="flex items-baseline gap-0.5">
+                      <span className="font-sans text-[18px] max-[360px]:text-[16px] font-bold tracking-tight">
+                        {bodyWeight}
+                      </span>
+                      <span className="text-[10px] font-medium opacity-60">kg</span>
+                    </div>
                     <button 
                       onClick={() => handleWeightChange(bodyWeight + 1)}
-                      className="w-7 h-7 rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-sm font-extrabold flex items-center justify-center transition-colors"
+                      className="w-[38px] h-[38px] min-h-[38px] rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-[18px] font-bold flex items-center justify-center transition-colors select-none"
                     >
                       +
                     </button>
                   </div>
                 </div>
 
-                {/* Body height stepper */}
-                <div className="space-y-1.5">
-                  <span className={`text-[8px] font-mono tracking-wider font-bold block ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
-                    METRIC HEIGHT
+                {/* Height stepper */}
+                <div>
+                  <span className={`text-[12px] font-medium block mb-1 ${isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'}`}>
+                    Height
                   </span>
-                  
-                  <div className="flex items-center justify-between gap-1 py-1 px-2 rounded-xl border border-[#2C2A27]/10 dark:border-[#2C2A27]/40 bg-[#2C2A27]/5">
+                  <div className={`h-[50px] flex items-center justify-between px-1.5 rounded-[11px] border ${
+                    isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'
+                  }`}>
                     <button 
                       onClick={() => handleHeightChange(bodyHeight - 1)}
-                      className="w-7 h-7 rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-sm font-extrabold flex items-center justify-center transition-colors"
+                      className="w-[38px] h-[38px] min-h-[38px] rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-[18px] font-bold flex items-center justify-center transition-colors select-none"
                     >
                       −
                     </button>
-                    <span className="font-display text-base font-extrabold tracking-tight">
-                      {bodyHeight}<span className="text-[9px] font-mono font-bold opacity-60 ml-0.5">CM</span>
-                    </span>
+                    <div className="flex items-baseline gap-0.5">
+                      <span className="font-sans text-[18px] max-[360px]:text-[16px] font-bold tracking-tight">
+                        {bodyHeight}
+                      </span>
+                      <span className="text-[10px] font-medium opacity-60">cm</span>
+                    </div>
                     <button 
                       onClick={() => handleHeightChange(bodyHeight + 1)}
-                      className="w-7 h-7 rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-sm font-extrabold flex items-center justify-center transition-colors"
+                      className="w-[38px] h-[38px] min-h-[38px] rounded-lg border-0 bg-transparent hover:bg-orange-500/10 hover:text-[#FF7A1A] cursor-pointer text-[18px] font-bold flex items-center justify-center transition-colors select-none"
                     >
                       +
                     </button>
@@ -2328,394 +2679,708 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Lifestyle & Activity Level Selector */}
-              <div className="space-y-2 pt-2 border-t border-dashed border-[#2C2A27]/20 dark:border-[#2C2A27]/60">
-                <span className={`text-[9px] font-mono tracking-wider font-bold block ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
-                  LIFESTYLE & ACTIVITY LEVEL (PROTEIN WEIGHTING)
+              {/* D. Activity Level ("How active are you?") - Compact 3-Option Segmented Selector */}
+              <div className="pt-3 mt-3 border-t border-[#2C2A27]/10 dark:border-[#2C2A27]/40">
+                <span className={`text-[14px] font-semibold block mb-2 ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                  How active are you?
                 </span>
 
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  {lifestyles.map((l) => {
-                    const isSelected = lifestyle === l.value;
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { label: "Low", value: "sedentary" as Lifestyle, desc: "Mostly sitting" },
+                    { label: "Moderate", value: "moderate" as Lifestyle, desc: "Exercise regularly, around 3–5 days per week" },
+                    { label: "High", value: "active" as Lifestyle, desc: "Intense daily activity" },
+                  ].map((opt) => {
+                    const isSelected = lifestyle === opt.value;
                     return (
                       <button
-                        key={l.value}
-                        onClick={() => handleLifestyleChange(l.value)}
-                        className={`p-2.5 rounded-xl text-left transition-all cursor-pointer border flex flex-col justify-between ${
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleLifestyleChange(opt.value)}
+                        className={`h-[42px] px-1.5 rounded-[11px] font-semibold text-[12px] flex items-center justify-center gap-1 transition-all cursor-pointer border whitespace-nowrap ${
                           isSelected
-                            ? "bg-[#1CA35A] border-[#1CA35A] text-white shadow-sm"
+                            ? "bg-[#1CA35A]/15 border-[#1CA35A] dark:border-[#3ECF8E] text-[#1CA35A] dark:text-[#3ECF8E] shadow-sm font-bold"
                             : isDark
                             ? "bg-transparent border-[#2C2A27] text-[#A8A49C] hover:border-[#7A766E]"
                             : "bg-transparent border-[#E4EAE2] text-[#5D6B60] hover:border-[#8B978D]"
                         }`}
                       >
-                        <div>
-                          <span className="font-extrabold text-xs block font-display uppercase tracking-wider">
-                            {l.label}
-                          </span>
-                          <span className={`text-[9.5px] font-medium block mt-1 leading-snug ${isSelected ? "text-white/90" : "opacity-70"}`}>
-                            {l.desc}
-                          </span>
-                        </div>
-                        <span className={`mt-2 font-mono text-[9px] font-bold py-0.5 px-1.5 rounded self-start ${
-                          isSelected ? "bg-white/20 text-white" : isDark ? "bg-[#2C2A27] text-[#FF9440]" : "bg-[#E4EAE2] text-[#FF7A1A]"
-                        }`}>
-                          {l.proteinRate}
-                        </span>
+                        <span className="truncate">{opt.label}</span>
+                        {isSelected && (
+                          <Check className="w-[13px] h-[13px] ml-0.5 shrink-0" />
+                        )}
                       </button>
                     );
                   })}
                 </div>
+
+                {/* Selected option description centered underneath */}
+                <p className="mt-[7px] text-[11px] leading-[15px] text-center opacity-70">
+                  {lifestyle === "sedentary"
+                    ? "Mostly sitting"
+                    : lifestyle === "moderate"
+                    ? "Exercise regularly, around 3–5 days per week"
+                    : "Intense daily activity"}
+                </p>
               </div>
 
-              {/* Calculated Metabolic Targets Summary Card */}
-              {(() => {
-                const computedTargets = calculateTargets(bodyWeight, bodyHeight, lifestyle);
-                return (
-                  <div className={`p-3.5 rounded-xl border text-xs space-y-2 font-mono ${
-                    isDark ? "bg-[#141312] border-[#2C2A27]" : "bg-[#F3F6F1] border-[#E4EAE2]"
-                  }`}>
-                    <div className="flex justify-between items-center text-[10px] font-bold text-[#FF7A1A] dark:text-[#FF9440]">
-                      <span>🎯 TARGET METABOLIC SUMMARY</span>
-                      <span>{computedTargets.bmiCategory.toUpperCase()} ({computedTargets.bmi} BMI)</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-center pt-1">
-                      <div className="p-1.5 rounded bg-black/5 dark:bg-white/5">
-                        <span className="text-[8.5px] opacity-60 block">DAILY ENERGY</span>
-                        <span className="font-extrabold text-sm">{computedTargets.calories} kcal</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-black/5 dark:bg-white/5">
-                        <span className="text-[8.5px] opacity-60 block">PROTEIN TARGET</span>
-                        <span className="font-extrabold text-sm text-[#1CA35A] dark:text-[#3ECF8E]">{computedTargets.protein}g</span>
-                      </div>
-                      <div className="p-1.5 rounded bg-black/5 dark:bg-white/5">
-                        <span className="text-[8.5px] opacity-60 block">CARBS / FAT</span>
-                        <span className="font-extrabold text-xs">{computedTargets.carbs}g / {computedTargets.fat}g</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+              {/* Lifestyle Goal - Compact 4-Button Segmented Selector */}
+              <div className="pt-3 mt-3 border-t border-[#2C2A27]/10 dark:border-[#2C2A27]/40">
+                <span className={`text-[14px] font-semibold block mb-2 ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                  Lifestyle goal
+                </span>
 
-              {/* Diet preferences pills */}
-              <div className="space-y-2 pt-2 border-t border-dashed border-[#2C2A27]/20 dark:border-[#2C2A27]/60">
-                <span className={`text-[9px] font-mono tracking-wider font-bold block ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
-                  DIETARY ALIGNMENT PREFERENCE
+                <div className="grid grid-cols-4 gap-1 sm:gap-1.5">
+                  {[
+                    { label: "Balanced", value: "balanced" as LifestyleGoal },
+                    { label: "Strength", value: "strength" as LifestyleGoal },
+                    { label: "Fat Loss", value: "fat_loss" as LifestyleGoal },
+                    { label: "Endurance", value: "endurance" as LifestyleGoal },
+                  ].map((opt) => {
+                    const isSelected = normalizeGoal(lifestyleGoal) === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleUpdateLifestyleGoal(opt.value)}
+                        className={`h-[42px] px-1 rounded-[11px] font-semibold text-[11px] sm:text-[12px] flex items-center justify-center gap-0.5 transition-all cursor-pointer border whitespace-nowrap ${
+                          isSelected
+                            ? "bg-[#1CA35A]/15 border-[#1CA35A] dark:border-[#3ECF8E] text-[#1CA35A] dark:text-[#3ECF8E] shadow-sm font-bold"
+                            : isDark
+                            ? "bg-transparent border-[#2C2A27] text-[#A8A49C] hover:border-[#7A766E]"
+                            : "bg-transparent border-[#E4EAE2] text-[#5D6B60] hover:border-[#8B978D]"
+                        }`}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {isSelected && (
+                          <Check className="w-[12px] h-[12px] ml-0.5 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Dynamic Subtext: Allowed to wrap onto 2 lines for optimal readability */}
+                <p className="mt-2 text-[11px] leading-[16px] text-center opacity-75 line-clamp-2 px-1">
+                  {normalizeGoal(lifestyleGoal) === "balanced"
+                    ? "Eat well, feel energized, support gut health, and maintain weight easily."
+                    : normalizeGoal(lifestyleGoal) === "strength"
+                    ? "Build lean muscle, speed up recovery, and maximize strength gains."
+                    : normalizeGoal(lifestyleGoal) === "fat_loss"
+                    ? "Trim body fat while staying full and satisfied without feeling starved."
+                    : "Sustain long-lasting stamina for running, sports, and cardio sessions."}
+                </p>
+              </div>
+
+              {/* F. Eating preference - Compact Full-Width Dropdown */}
+              <div className="pt-3 mt-3 border-t border-[#2C2A27]/10 dark:border-[#2C2A27]/40 relative">
+                <span className={`text-[14px] font-semibold block mb-1.5 ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                  Eating preference
                 </span>
                 
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {diets.map((d) => {
-                    const isSelected = dietType === d.value;
-                    return (
-                      <button
-                        key={d.value}
-                        onClick={() => handleDietClick(d.value)}
-                        className={`py-1.5 px-3 rounded-full text-[10px] font-bold transition-all cursor-pointer border ${
-                          isSelected
-                            ? "bg-[#1CA35A] border-[#1CA35A] text-white"
-                            : isDark
-                            ? "bg-transparent border-[#2C2A27] text-[#A8A49C] hover:border-[#7A766E]"
-                            : "bg-transparent border-[#E4EAE2] text-[#5D6B60] hover:border-[#8B978D]"
-                        }`}
-                      >
-                        {d.label.toUpperCase()}
-                      </button>
-                    );
-                  })}
-                </div>
-                {dietType && (
-                  <span className={`text-[10px] block mt-1.5 text-[#1CA35A] dark:text-[#3ECF8E] font-medium uppercase`}>
-                    Active preference filter: <span className="font-bold">{dietType}</span>
-                  </span>
-                )}
-              </div>
-            </div>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsDietDropdownOpen(!isDietDropdownOpen)}
+                    className={`w-full h-[44px] px-3 rounded-[12px] text-[13px] flex items-center justify-between border cursor-pointer transition-colors focus:outline-none min-h-[44px] ${
+                      isDietDropdownOpen
+                        ? 'border-[#1CA35A] dark:border-[#3ECF8E] ring-1 ring-[#1CA35A] dark:ring-[#3ECF8E]'
+                        : isDark
+                        ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC] hover:border-[#7A766E]'
+                        : 'bg-[#F8FAF7] border-[#E4EAE2] text-[#15241B] hover:border-[#8B978D]'
+                    } ${isDark ? 'bg-[#141312]' : 'bg-[#F8FAF7]'}`}
+                  >
+                    <span className="font-medium truncate">
+                      {dietType || "Select preference"}
+                    </span>
+                    <ChevronDown className={`w-4 h-4 transition-transform duration-200 shrink-0 ${isDietDropdownOpen ? 'rotate-180 text-[#1CA35A] dark:text-[#3ECF8E]' : 'opacity-60'}`} />
+                  </button>
 
-            {/* Sliding daylight theme toggle switch */}
-            <div className={`border rounded-[20px] p-5 shadow-sm text-left space-y-3.5 transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex justify-between items-center">
-                <div className="flex flex-col text-left">
-                  <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-                    UI VISUAL THEME MODE
-                  </span>
-                  <span className={`text-[10.5px] font-medium leading-none mt-1 opacity-60`}>
-                    {isDark ? "EVENING COLD SYSTEM ACTIVE" : "DAYLIGHT ATHLETIC ACTIVE"}
-                  </span>
+                  {isDietDropdownOpen && (
+                    <>
+                      <div 
+                        className="fixed inset-0 z-20" 
+                        onClick={() => setIsDietDropdownOpen(false)} 
+                      />
+                      <div className={`absolute left-0 right-0 top-full mt-1.5 z-30 rounded-[12px] border p-1 shadow-xl transition-all ${
+                        isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'
+                      }`}>
+                        {diets.map((d) => {
+                          const isSelected = (dietType || "").toLowerCase() === d.value.toLowerCase();
+                          return (
+                            <button
+                              key={d.value}
+                              type="button"
+                              onClick={() => {
+                                handleDietClick(d.value);
+                                setIsDietDropdownOpen(false);
+                              }}
+                              className={`w-full min-h-[40px] px-3 py-1.5 rounded-[10px] text-left text-[13px] flex items-center justify-between cursor-pointer border-0 transition-colors ${
+                                isSelected
+                                  ? 'bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] font-semibold'
+                                  : isDark
+                                  ? 'bg-transparent text-[#F5F2EC] hover:bg-white/5'
+                                  : 'bg-transparent text-[#15241B] hover:bg-black/5'
+                              }`}
+                            >
+                              <span>{d.label}</span>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E] shrink-0" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* G. Appearance */}
+              <div className="h-[58px] min-h-[58px] max-h-[58px] pt-2 mt-3 border-t border-[#2C2A27]/10 dark:border-[#2C2A27]/40 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <Moon className="w-[23px] h-[23px] text-[#FF7A1A] dark:text-[#FF9440] shrink-0" />
+                  <div>
+                    <span className={`text-[14px] font-semibold block leading-tight ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                      Appearance
+                    </span>
+                    <span className="text-[11px] opacity-60 leading-none">
+                      {isDark ? "Evening mode" : "Daylight mode"}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Sliding Knob toggle pill */}
                 <div 
                   onClick={toggleTheme}
-                  className={`w-14 h-8 rounded-full relative cursor-pointer p-1 transition-all ${isDark ? 'bg-[#FF9440]/25 border border-[#FF9440]/40' : 'bg-[#1CA35A]/10 border border-[#1CA35A]/35'}`}
+                  className={`w-[52px] h-[30px] rounded-full relative cursor-pointer p-1 transition-all flex items-center ${
+                    isDark ? 'bg-[#FF9440]/25 border border-[#FF9440]/40' : 'bg-[#1CA35A]/15 border border-[#1CA35A]/35'
+                  }`}
                 >
                   <div 
-                    className={`w-6 h-6 rounded-full flex items-center justify-center transition-all duration-300 transform shadow-md ${isDark ? 'translate-x-6 bg-[#FF9440] text-white' : 'translate-x-0 bg-[#1CA35A] text-white'}`}
+                    className={`w-[22px] h-[22px] rounded-full flex items-center justify-center transition-all duration-300 transform shadow-sm ${
+                      isDark ? 'translate-x-[22px] bg-[#FF9440] text-white' : 'translate-x-0 bg-[#1CA35A] text-white'
+                    }`}
                   >
-                    {isDark ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                    {isDark ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Custom Gemini API Key Card */}
-            <div className={`border rounded-[20px] p-4 shadow-sm text-left space-y-3 transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex items-center justify-between">
+            {/* H. AI Connection Card */}
+            <div id="ai-connection-section" className={`border rounded-[18px] p-3.5 shadow-sm text-left transition-colors duration-300 box-border ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+              {/* Header & Status Pill */}
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Key className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E]" />
-                  <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] ${isDark ? "text-[#A8A49C]" : "text-[#5D6B60]"}`}>
-                    GEMINI API KEY
+                  <Key className="w-5 h-5 text-[#1CA35A] dark:text-[#3ECF8E] shrink-0" />
+                  <span className={`text-[15px] font-semibold ${isDark ? "text-[#F5F2EC]" : "text-[#15241B]"}`}>
+                    AI connection
                   </span>
                 </div>
+
+                {/* Pill badge: Connected (green-tinted) or Not connected (neutral gray bg, not red) */}
                 {customApiKey ? (
-                  <span className="py-0.5 px-2 rounded-full font-mono text-[8.5px] font-bold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                    KEY SAVED
+                  <span className="h-[22px] px-2.5 rounded-full font-sans text-[11px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                    Connected
                   </span>
                 ) : (
-                  <span className="py-0.5 px-2 rounded-full font-mono text-[8.5px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                    KEY REQUIRED
+                  <span className="h-[22px] px-2.5 rounded-full font-sans text-[11px] font-medium bg-black/5 dark:bg-white/10 text-[#7D8A80] dark:text-[#8B867E] border border-black/10 dark:border-white/10 flex items-center justify-center shrink-0">
+                    Not connected
                   </span>
                 )}
               </div>
 
+              {/* Subtitle under section header: Meal analysis run using your Gemini key (fits in one line) */}
+              <p className={`text-[11.5px] sm:text-[12px] mt-1 whitespace-nowrap overflow-hidden text-ellipsis ${isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'}`}>
+                Meal analysis run using your Gemini key
+              </p>
+
               {/* Notice Toast */}
               {apiKeySaveNotice && (
-                <div className="p-2.5 rounded-xl text-xs font-mono font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <div className="p-2 rounded-lg text-xs font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center gap-2 mt-2.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{apiKeySaveNotice}</span>
                 </div>
               )}
 
-              {/* Key Input Field */}
-              <div className="space-y-2">
+              {/* Bordered card titled "How to get your free key" - automatically revealed when key is not added or is cleared */}
+              {!customApiKey && (
+                <div className={`mt-2.5 p-3 rounded-[13px] border ${
+                  isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'
+                }`}>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className={`text-[12.5px] font-semibold ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                      How to get your free key
+                    </h4>
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
+                    >
+                      <span>Open Google AI Studio</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  <ol className="space-y-1.5 text-[12px] leading-[17px] list-none p-0 m-0">
+                    <li className="flex items-start gap-2">
+                      <span className="w-4 h-4 rounded-full bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+                        1
+                      </span>
+                      <span className={isDark ? 'text-[#D1CCC4]' : 'text-[#37443B]'}>
+                        Open Google AI Studio and sign in with any Google account
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="w-4 h-4 rounded-full bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+                        2
+                      </span>
+                      <span className={isDark ? 'text-[#D1CCC4]' : 'text-[#37443B]'}>
+                        Tap &ldquo;Create API key&rdquo; — no card needed, takes about a minute
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="w-4 h-4 rounded-full bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+                        3
+                      </span>
+                      <span className={isDark ? 'text-[#D1CCC4]' : 'text-[#37443B]'}>
+                        Copy the key and paste it below
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              {/* Key Input Field & Save */}
+              <div className="space-y-2 mt-3">
                 <div className="relative flex items-center">
                   <input
                     type={showApiKey ? "text" : "password"}
                     value={tempApiKeyInput}
                     onChange={(e) => setTempApiKeyInput(e.target.value)}
-                    placeholder="AIzaSy..."
-                    className={`w-full py-2.5 pl-3 pr-10 border rounded-xl text-xs font-mono focus:outline-none focus:ring-1 transition-colors ${
+                    placeholder="Enter Gemini API key"
+                    className={`w-full h-[44px] px-3 pr-10 border rounded-[11px] text-[13px] font-mono focus:outline-none focus:ring-1 transition-colors box-border ${
                       isDark 
-                        ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC] placeholder-[#7A766E] focus:ring-[#3ECF8E] focus:border-[#3ECF8E]' 
+                        ? 'bg-[#0D0D0D] border-[#2C2A27] text-[#F5F2EC] placeholder-[#7A766E] focus:ring-[#3ECF8E] focus:border-[#3ECF8E]' 
                         : 'bg-[#F3F6F1] border-[#E4EAE2] text-[#15241B] placeholder-[#8B978D] focus:ring-[#1CA35A] focus:border-[#1CA35A]'
                     }`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowApiKey(!showApiKey)}
-                    className="absolute right-2.5 p-1 border-0 bg-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                    className="absolute right-3 p-1 border-0 bg-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
                   >
                     {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
 
-                <div className="flex gap-2">
+                {/* Info row: soft green-tinted background, info icon - only shown when NO key is saved */}
+                {!customApiKey && (
+                  <div className="p-2.5 rounded-[11px] bg-[#1CA35A]/10 dark:bg-[#3ECF8E]/10 border border-[#1CA35A]/20 dark:border-[#3ECF8E]/20 text-[11.5px] leading-[16px] flex items-start gap-2">
+                    <Info className="w-3.5 h-3.5 text-[#1CA35A] dark:text-[#3ECF8E] shrink-0 mt-0.5" />
+                    <span className={isDark ? 'text-[#D1CCC4]' : 'text-[#2D3A30]'}>
+                      Your key uses your Gemini usage quota — that&apos;s what keeps Balavie free for you.
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex gap-2 pt-0.5">
                   <button
                     onClick={handleSaveApiKey}
                     disabled={!tempApiKeyInput.trim()}
-                    className={`flex-1 py-2.5 rounded-xl font-display font-extrabold uppercase text-xs tracking-wider border-0 cursor-pointer transition-all ${
+                    className={`flex-1 h-[42px] rounded-[11px] font-sans font-semibold text-[13px] border-0 cursor-pointer transition-all ${
                       tempApiKeyInput.trim()
-                        ? 'bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-95 shadow-sm'
+                        ? 'bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-95 shadow-sm active:scale-[0.98]'
                         : 'bg-gray-300 dark:bg-gray-800 text-gray-500 cursor-not-allowed'
                     }`}
                   >
-                    SAVE KEY
+                    Save Key
                   </button>
 
                   {customApiKey && (
                     <button
                       onClick={handleClearApiKey}
-                      className="py-2.5 px-4 rounded-xl font-mono text-xs font-bold text-red-500 border border-red-500/20 bg-red-500/5 hover:bg-red-500/10 cursor-pointer transition-all"
+                      className="h-[42px] px-3.5 rounded-[11px] font-sans text-[13px] font-semibold text-red-500 border border-red-500/20 bg-red-500/5 hover:bg-red-500/10 cursor-pointer transition-all"
                     >
-                      CLEAR
+                      Clear
                     </button>
                   )}
                 </div>
+
+                {/* Below save button: small muted text with a lock icon, allows wrapping without truncation */}
+                <div className="flex items-center justify-center gap-1.5 text-[10.5px] sm:text-[11px] mt-2 opacity-70 text-center leading-tight px-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Your key stays on your device only, we never see it.</span>
+                </div>
+              </div>
+            </div>
+
+            {/* I. Support Balavie Card */}
+            <div className={`h-[68px] min-h-[68px] max-h-[68px] border rounded-[18px] p-[10px_12px] shadow-sm transition-colors duration-300 flex items-center justify-between gap-2.5 box-border ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Coffee className="w-5 h-5 text-[#FF7A1A] dark:text-[#FF9440] shrink-0" />
+                <div className="min-w-0">
+                  <span className={`text-[14px] font-semibold block truncate ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                    Support Balavie
+                  </span>
+                  <p className={`text-[11px] truncate opacity-70 ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
+                    Help keep Balavie free & open
+                  </p>
+                </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono pt-1">
+              <button
+                onClick={handleBuyMeACoffee}
+                disabled={isCoffeeLoading}
+                className="text-[#FF7A1A] dark:text-[#FF9440] hover:underline text-[12px] font-semibold cursor-pointer border-0 bg-transparent p-0 flex items-center gap-1 shrink-0 disabled:opacity-50"
+              >
+                {isCoffeeLoading ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <span>Support →</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* J. Legal, Privacy and Account Links */}
+            <div className="my-2.5">
+              <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] leading-[18px]">
                 <a
-                  href="https://aistudio.google.com/app/apikey"
+                  href="https://himanshumakhija9.github.io/Balavie/privacy.html"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline inline-flex items-center gap-1 font-medium"
+                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
                 >
-                  <span>Get a Gemini API key</span>
-                  <ExternalLink className="w-3 h-3" />
+                  Privacy
                 </a>
-                <span className={`text-[10.5px] ${isDark ? 'text-[#8B867E]' : 'text-[#7D8A80]'}`}>
-                  Stored only on this device. Never synced.
-                </span>
-              </div>
-            </div>
-
-            {/* Support Balavie Donation Card */}
-            <div className={`border rounded-[20px] p-5 shadow-sm text-left space-y-4 transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex items-center gap-2">
-                <Coffee className="w-4 h-4 text-[#FF7A1A] dark:text-[#FF9440]" />
-                <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] text-[#FF7A1A] dark:text-[#FF9440]`}>
-                  SUPPORT BALAVIE
-                </span>
-              </div>
-
-              <p className={`text-xs leading-relaxed ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
-                Balavie is free and open source. Optional donations support the project
-              </p>
-
-              <div className="pt-1">
-                <button
-                  onClick={handleBuyMeACoffee}
-                  disabled={isCoffeeLoading}
-                  className="w-full py-3 bg-[#FF7A1A] dark:bg-[#FF9440] text-white hover:opacity-95 text-xs font-display font-extrabold uppercase tracking-wider rounded-xl cursor-pointer border-0 shadow-md active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                <span className="opacity-30">·</span>
+                <a
+                  href="https://himanshumakhija9.github.io/Balavie/health-disclaimer.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
                 >
-                  {isCoffeeLoading ? (
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Coffee className="w-4 h-4" />
-                  )}
-                  <span>SUPPORT BALAVIE</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Legal, Privacy & Account Card */}
-            <div className={`border rounded-[20px] p-4 shadow-sm text-left space-y-3 transition-colors duration-300 ${isDark ? 'bg-[#1E1C1A] border-[#2C2A27]' : 'bg-white border-[#E4EAE2]'}`}>
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E]" />
-                <span className={`font-mono text-[9px] uppercase font-bold tracking-[1.6px] ${isDark ? 'text-[#3ECF8E]' : 'text-[#1CA35A]'}`}>
-                  LEGAL, PRIVACY & ACCOUNT
-                </span>
-              </div>
-
-              {/* Compact Inline Text Links */}
-              <div className="space-y-1.5 pt-0.5">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono">
-                  <a
-                    href="https://himanshumakhija9.github.io/Balavie/privacy.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Privacy Policy</span>
-                  </a>
-                  <span className="text-gray-400 dark:text-gray-600">·</span>
-                  <a
-                    href="https://himanshumakhija9.github.io/Balavie/health-disclaimer.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Health Disclaimer</span>
-                  </a>
-                  <span className="text-gray-400 dark:text-gray-600">·</span>
-                  <a
-                    href="https://himanshumakhija9.github.io/Balavie/terms.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Terms of Use</span>
-                  </a>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono">
-                  <a
-                    href="https://himanshumakhija9.github.io/Balavie/data-deletion.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Account & Data Deletion</span>
-                  </a>
-                  <span className="text-gray-400 dark:text-gray-600">·</span>
-                  <a
-                    href="https://himanshumakhija9.github.io/Balavie/support.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Support</span>
-                  </a>
-                  <span className="text-gray-400 dark:text-gray-600">·</span>
-                  <a
-                    href="https://github.com/himanshumakhija9/Balavie"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline py-0.5 inline-flex items-center gap-1"
-                  >
-                    <span>Source Code</span>
-                  </a>
-                </div>
-              </div>
-
-              <div className="pt-1">
+                  Health disclaimer
+                </a>
+                <span className="opacity-30">·</span>
+                <a
+                  href="https://himanshumakhija9.github.io/Balavie/terms.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
+                >
+                  Terms of Use
+                </a>
+                <span className="opacity-30">·</span>
+                <a
+                  href="https://himanshumakhija9.github.io/Balavie/support.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
+                >
+                  Support
+                </a>
+                <span className="opacity-30">·</span>
+                <a
+                  href="https://github.com/himanshumakhija9/Balavie"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#1CA35A] dark:text-[#3ECF8E] hover:underline"
+                >
+                  Source code
+                </a>
+                <span className="opacity-30">·</span>
                 <button
                   onClick={() => {
                     setDeleteAccountError(null);
                     setDeleteAccountSuccess(false);
                     setShowDeleteAccountModal(true);
                   }}
-                  className="w-full py-2.5 rounded-xl font-display font-extrabold uppercase text-xs tracking-wider text-red-500 border border-red-500/20 bg-red-500/5 hover:bg-red-500/10 cursor-pointer transition-all flex items-center justify-center gap-1.5"
+                  className="text-red-500 hover:text-red-600 hover:underline cursor-pointer border-0 bg-transparent p-0 text-[11px] font-sans"
                 >
-                  <Trash2 className="w-4 h-4" />
-                  <span>DELETE ACCOUNT & CLOUD DATA</span>
+                  Delete account
                 </button>
               </div>
             </div>
           </div>
         )}
-
-        {/* Global Footer trademark */}
-        <footer className="pt-2 pb-6 text-center font-mono text-[9px] opacity-45 uppercase tracking-[1.6px]">
-          BALAVIE · MADE WITH ⚡ FOR CHAMPIONS
-        </footer>
-
       </main>
 
-      {/* Floating Pill Sticky Bottom Navigation Tab Bar (Glassy, backdrop blur, inset 16px) */}
+      {/* Floating Pill Sticky Bottom Navigation Tab Bar (Glassy, backdrop blur) */}
       <nav 
         id="floating-navigation-bar"
-        className={`fixed bottom-4 left-4 right-4 max-w-md mx-auto rounded-full border px-5 py-2.5 shadow-xl flex justify-between items-center z-50 backdrop-blur-md transition-all duration-300 ${
+        className={`fixed left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[406px] h-[68px] max-[360px]:w-[calc(100%-16px)] max-[360px]:h-[64px] rounded-[22px] px-[18px] max-[360px]:px-3.5 py-2 max-[360px]:py-[7px] shadow-xl flex justify-between items-center z-50 backdrop-blur-md transition-all duration-300 bottom-safe border ${
           isDark 
-            ? 'bg-[#1E1C1A]/90 border-[#2C2A27]/80 text-[#A8A49C]' 
-            : 'bg-[#FFFFFF]/90 border-[#E4EAE2]/80 text-[#5D6B60]'
+            ? 'bg-[#1E1C1A]/95 border-[#2C2A27]/90 text-[#A8A49C]' 
+            : 'bg-[#FFFFFF]/95 border-[#E4EAE2]/90 text-[#5D6B60]'
         }`}
+        style={{
+          bottom: "max(8px, env(safe-area-inset-bottom, 8px))"
+        }}
       >
         <button
           onClick={() => setActiveTab('balance')}
-          className={`flex flex-col items-center gap-0.5 flex-1 py-1 bg-transparent border-0 cursor-pointer transition-colors ${
+          aria-label="Balance page"
+          className={`flex flex-col items-center justify-center gap-1 flex-1 h-full bg-transparent border-0 cursor-pointer transition-colors ${
             activeTab === 'balance' 
-              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-bold' 
+              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-semibold' 
               : 'hover:text-[#1CA35A]/80 dark:hover:text-[#3ECF8E]/80'
           }`}
         >
-          <Scale className="w-4 h-4" />
-          <span className="text-[9px] font-mono uppercase font-bold tracking-[1px] leading-none mt-0.5">Balance</span>
+          <Scale className="w-[20px] h-[20px]" />
+          <span className="text-[10px] max-[360px]:text-[9.5px] leading-none">Balance</span>
         </button>
 
         <button
           onClick={() => setActiveTab('history')}
-          className={`flex flex-col items-center gap-0.5 flex-1 py-1 bg-transparent border-0 cursor-pointer transition-colors ${
+          aria-label="History page"
+          className={`flex flex-col items-center justify-center gap-1 flex-1 h-full bg-transparent border-0 cursor-pointer transition-colors ${
             activeTab === 'history' 
-              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-bold' 
+              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-semibold' 
               : 'hover:text-[#1CA35A]/80 dark:hover:text-[#3ECF8E]/80'
           }`}
         >
-          <Clock className="w-4 h-4" />
-          <span className="text-[9px] font-mono uppercase font-bold tracking-[1px] leading-none mt-0.5">History</span>
+          <Clock className="w-[20px] h-[20px]" />
+          <span className="text-[10px] max-[360px]:text-[9.5px] leading-none">History</span>
         </button>
 
         <button
           onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center gap-0.5 flex-1 py-1 bg-transparent border-0 cursor-pointer transition-colors ${
+          aria-label="Settings page"
+          className={`flex flex-col items-center justify-center gap-1 flex-1 h-full bg-transparent border-0 cursor-pointer transition-colors ${
             activeTab === 'settings' 
-              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-bold' 
+              ? 'text-[#1CA35A] dark:text-[#3ECF8E] font-semibold' 
               : 'hover:text-[#1CA35A]/80 dark:hover:text-[#3ECF8E]/80'
           }`}
         >
-          <Settings className="w-4 h-4" />
-          <span className="text-[9px] font-mono uppercase font-bold tracking-[1px] leading-none mt-0.5">Settings</span>
+          <Settings className="w-[20px] h-[20px]" />
+          <span className="text-[10px] max-[360px]:text-[9.5px] leading-none">Settings</span>
         </button>
       </nav>
+
+      {/* History Search Modal */}
+      <HistorySearchModal
+        isOpen={isHistorySearchOpen}
+        onClose={() => setIsHistorySearchOpen(false)}
+        pastLogs={pastLogs}
+        onSelectMealAndDate={(meal, date) => {
+          setSelectedHistoryDate(date);
+          setSelectedMealForDetail(meal);
+        }}
+        isDark={isDark}
+      />
+
+      {/* History Meal Detail Modal */}
+      <MealDetailModal
+        meal={selectedMealForDetail}
+        onClose={() => setSelectedMealForDetail(null)}
+        onEdit={(meal) => startEditingLog(meal)}
+        onDelete={(id, e) => deleteHistoryLog(id, e)}
+        onShare={(meal) => setSharingLog(meal)}
+        isDark={isDark}
+      />
+
+      {/* Edit Meal Record Modal */}
+      <AnimatePresence>
+        {editingLogId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className={`w-full max-w-md rounded-[22px] p-5 shadow-2xl border text-left space-y-4 ${
+                isDark ? 'bg-[#1E1C1A] border-[#2C2A27] text-[#F5F2EC]' : 'bg-white border-[#E4EAE2] text-[#15241B]'
+              }`}
+            >
+              <div className="flex justify-between items-center border-b pb-2.5 border-dashed border-black/10 dark:border-white/10">
+                <div className="flex items-center gap-2">
+                  <Edit className="w-4 h-4 text-[#1CA35A] dark:text-[#3ECF8E]" />
+                  <span className="text-[12px] font-bold text-[#1CA35A] dark:text-[#3ECF8E]">
+                    Edit meal record
+                  </span>
+                </div>
+                <button 
+                  onClick={() => setEditingLogId(null)}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg border-0 bg-transparent cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold block opacity-80">Meal name</label>
+                  <input 
+                    type="text"
+                    value={editName} 
+                    onChange={e => setEditName(e.target.value)} 
+                    className={`w-full p-2.5 border rounded-xl text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27] text-[#F5F2EC]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold block opacity-80">Date</label>
+                    <input 
+                      type="date" 
+                      value={tempEditDate} 
+                      onChange={e => setTempEditDate(e.target.value)} 
+                      className={`w-full p-2.5 border rounded-xl text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold block opacity-80">Time</label>
+                    <input 
+                      type="time" 
+                      value={tempEditTime} 
+                      onChange={e => setTempEditTime(e.target.value)} 
+                      className={`w-full p-2.5 border rounded-xl text-xs focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1.5 text-center font-mono text-[10px]">
+                  <div>
+                    <label className="block mb-0.5 opacity-60">KCAL</label>
+                    <input 
+                      type="number" 
+                      value={editCalories} 
+                      onChange={e => setEditCalories(Number(e.target.value))} 
+                      className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-0.5 opacity-60">PROT(g)</label>
+                    <input 
+                      type="number" 
+                      value={editProtein} 
+                      onChange={e => setEditProtein(Number(e.target.value))} 
+                      className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-0.5 opacity-60">CARB(g)</label>
+                    <input 
+                      type="number" 
+                      value={editCarbs} 
+                      onChange={e => setEditCarbs(Number(e.target.value))} 
+                      className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-0.5 opacity-60">FAT(g)</label>
+                    <input 
+                      type="number" 
+                      value={editFat} 
+                      onChange={e => setEditFat(Number(e.target.value))} 
+                      className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-0.5 opacity-60">FIB(g)</label>
+                    <input 
+                      type="number" 
+                      value={editFiber} 
+                      onChange={e => setEditFiber(Number(e.target.value))} 
+                      className={`w-full p-2 text-center border rounded-lg focus:outline-none ${isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2">
+                  <button 
+                    onClick={saveEditedLog}
+                    className="w-full py-3 bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-95 font-sans text-xs font-bold rounded-xl cursor-pointer border-0 active:scale-95 transition-all flex items-center justify-center gap-1.5"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>Save changes</span>
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* First-Time Gemini API Key Intro Modal (Single Gate Point) */}
+      <AnimatePresence>
+        {showKeyIntroModal && !customApiKey && ageVerified18Plus && geminiConsentGranted && !showOnboardingModal && !authChecking && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ duration: 0.2 }}
+              className={`w-full max-w-[360px] rounded-[22px] p-5 sm:p-6 shadow-2xl border text-left box-border ${
+                isDark ? "bg-[#1E1C1A] border-[#2C2A27] text-[#F5F2EC]" : "bg-white border-[#E4EAE2] text-[#15241B]"
+              }`}
+            >
+              {/* Icon: key icon in a small rounded square */}
+              <div className="w-10 h-10 rounded-[12px] bg-[#1CA35A]/10 text-[#1CA35A] dark:bg-[#3ECF8E]/10 dark:text-[#3ECF8E] border border-[#1CA35A]/20 dark:border-[#3ECF8E]/20 flex items-center justify-center mb-3.5 shadow-sm">
+                <Key className="w-5 h-5" />
+              </div>
+
+              {/* Heading */}
+              <h3 className={`text-[17px] font-bold tracking-tight leading-snug mb-2 ${isDark ? 'text-[#F5F2EC]' : 'text-[#15241B]'}`}>
+                One quick thing before you log meals
+              </h3>
+
+              {/* Body */}
+              <p className={`text-[12.5px] leading-[18px] mb-3.5 ${isDark ? 'text-[#A8A49C]' : 'text-[#5D6B60]'}`}>
+                Balavie uses Google Gemini to read your meals. To keep Balavie free for everyone, you connect your own free Gemini key instead of us paying per user — your free plan works fine.
+              </p>
+
+              {/* Two reassurance lines with icons */}
+              <div className={`p-3 rounded-[13px] border space-y-2 mb-4 ${
+                isDark ? 'bg-[#141312] border-[#2C2A27]' : 'bg-[#F8FAF7] border-[#E4EAE2]'
+              }`}>
+                <div className="flex items-start gap-2.5 text-left">
+                  <div className="p-1 rounded-md bg-[#1CA35A]/10 text-[#1CA35A] dark:text-[#3ECF8E] shrink-0 mt-0.5">
+                    <Lock className="w-3.5 h-3.5" />
+                  </div>
+                  <p className={`text-[11.5px] leading-[16px] ${isDark ? 'text-[#D1CCC4]' : 'text-[#37443B]'}`}>
+                    Your key stays on your phone. We never see it or send it anywhere.
+                  </p>
+                </div>
+                <div className="flex items-start gap-2.5 text-left">
+                  <div className="p-1 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
+                    <Coins className="w-3.5 h-3.5" />
+                  </div>
+                  <p className={`text-[11.5px] leading-[16px] ${isDark ? 'text-[#D1CCC4]' : 'text-[#37443B]'}`}>
+                    No cost to you — Gemini&apos;s free tier covers normal daily use.
+                  </p>
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddKeyFromIntro}
+                  className="w-full h-[44px] rounded-xl font-sans font-semibold text-[13.5px] bg-[#1CA35A] dark:bg-[#3ECF8E] text-white hover:opacity-95 shadow-sm active:scale-[0.98] cursor-pointer transition-all border-0 flex items-center justify-center gap-1.5"
+                >
+                  <span>Add my key</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDismissKeyIntro}
+                  className={`w-full py-2 text-[12.5px] font-medium text-center cursor-pointer bg-transparent border-0 transition-opacity ${
+                    isDark ? 'text-[#8B867E] hover:text-[#F5F2EC]' : 'text-[#7D8A80] hover:text-[#15241B]'
+                  }`}
+                >
+                  Maybe later
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* 18+ & Gemini Consent Onboarding Modal */}
       <AnimatePresence>
@@ -2754,7 +3419,7 @@ export default function App() {
                   <div className="space-y-3">
                     <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
                       isDark
-                        ? ageCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#3ECF8E]/40' : 'bg-[#141312] border-[#2C2A27] hover:border-[#3ECF8E]/30'
+                        ? ageCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#3ECF8E]/40' : 'bg-[#0D0D0D] border-[#2C2A27] hover:border-[#3ECF8E]/30'
                         : ageCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#1CA35A]/40' : 'bg-[#F8FAF7] border-[#E4EAE2] hover:border-[#1CA35A]/30'
                     }`}>
                       <input
@@ -2833,7 +3498,7 @@ export default function App() {
                   <div className="space-y-3 pt-1">
                     <label className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
                       isDark
-                        ? geminiConsentCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#3ECF8E]/40' : 'bg-[#141312] border-[#2C2A27] hover:border-[#3ECF8E]/30'
+                        ? geminiConsentCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#3ECF8E]/40' : 'bg-[#0D0D0D] border-[#2C2A27] hover:border-[#3ECF8E]/30'
                         : geminiConsentCheckboxChecked ? 'bg-[#1CA35A]/10 border-[#1CA35A]/40' : 'bg-[#F8FAF7] border-[#E4EAE2] hover:border-[#1CA35A]/30'
                     }`}>
                       <input
@@ -3105,6 +3770,30 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* First-Time Setup Popup (One-Time Overlay) */}
+      <LifestyleGoalModal
+        isOpen={showGoalSetupModal}
+        currentGoal={lifestyleGoal}
+        onSelectGoal={handleSelectLifestyleGoal}
+        onClose={() => setShowGoalSetupModal(false)}
+        isDark={isDark}
+      />
+
+      {/* Balance Score Explained Bottom Sheet */}
+      <BalanceScoreDetailSheet
+        isOpen={isScoreDetailOpen}
+        onClose={() => setIsScoreDetailOpen(false)}
+        todayCalories={todayCalories}
+        todayProtein={todayProtein}
+        todayCarbs={todayCarbs}
+        todayFat={todayFat}
+        todayFiber={todayFiber}
+        targets={computedTargets}
+        scoreDetails={scoreDetails}
+        lifestyleGoal={lifestyleGoal}
+        isDark={isDark}
+      />
 
     </div>
   );
